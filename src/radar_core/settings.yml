@@ -65,6 +65,9 @@ symbols:
   - 'FAS'     # 2x long
   - 'FAZ'     # 2x inverse
   - 'IXG'     # Global Financials
+  - 'XLP'     # Consumer Defensive
+  - 'UGE'     # 2x long
+  - 'SZK'     # 2x inverse
   - 'REET'    # REIT - Real Estate Investment Trust
   - 'FXI'     # China
   - 'YINN'    # 3x long

@@ -1,10 +1,10 @@
-:: auto\ospx_setup.cmd
+:: auto/opsx_setup.cmd
 :: Purpose:
 ::  1. Ensures latest @fission-ai/openspec CLI is installed globally.
 ::  2. Initializes OpenSpec in the current project repository.
-:: Usage: auto\ospx_setup.cmd (run from the project root directory)
+:: Usage: auto/opsx_setup.cmd (run from the project root directory)
 
-@echo off
+::@echo off
 
 :: pnpm self-actualization
 echo Installing/updating pnpm...
@@ -35,7 +35,13 @@ if %errorlevel% equ 0 (
     exit /b %errorlevel%
 )
 
+
+:: FastAPI recommendation
+:: Install the skill compatible with coding agents. Visit https://library-skills.io/
+:: Enable "Developer Mode" in Windows: Windows Settings (Win + I) > System > Advanced > Toggle `Developer Mode` to ON
+uvx library-skills
+
 :: Getting started:
-::  Start your first change: /opsx-propose "your idea" (Antigravity, Junie)
-::  Start your first change: /opsx:propose "your idea" (Claude Code)
-::  Start your first change: $openspec-propose "your idea" (Codex CLI or IDE); in the Codex desktop app, select openspec-propose from Skills in the sidebar (Codex)
+::   Start your first change: /opsx:propose "your idea" (Claude Code)
+::   Start your first change: /openspec-propose "your idea" (Other / Universal (shared .agents skills))
+::   Start your first change: /opsx-propose "your idea" (Antigravity?, Junie)

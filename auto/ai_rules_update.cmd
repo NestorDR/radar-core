@@ -29,19 +29,19 @@ if not exist "%AI_RULES_FOLDER%" (
 echo Copying RTK rules...
 
 :: If exist folder .agents\rules, copy
-if exist .agents\rules (
+if exist .agents (
     robocopy "%AI_RULES_FOLDER%" .agents\rules /E /COPY:DAT || set "_EXIT_CODE=1"
     if %_EXIT_CODE% neq 0 goto end
 )
 
 :: If exist folder .claude\rules, copy
-if exist .claude\rules (
+if exist .claude (
     robocopy "%AI_RULES_FOLDER%" .claude\rules /E /COPY:DAT || set "_EXIT_CODE=1"
     if %_EXIT_CODE% neq 0 goto end
 )
 
 :: If exist folder .junie\rules, copy
-if exist .junie\rules (
+if exist .junie (
     robocopy "%AI_RULES_FOLDER%" .junie\rules /E /COPY:DAT || set "_EXIT_CODE=1"
     if %_EXIT_CODE% neq 0 goto end
 )

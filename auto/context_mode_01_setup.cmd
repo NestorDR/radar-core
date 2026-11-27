@@ -14,4 +14,5 @@ if errorlevel 1 echo Warning: pnpm self-update failed; continuing with the insta
 echo Installing/updating Context Mode globally via pnpm...
 call pnpm add -g context-mode
 
-
+:: Install plugin para Antigraviy CLI
+:: agy plugin install https://github.com/mksglu/context-mode/tree/main/configs/antigravity-cli
