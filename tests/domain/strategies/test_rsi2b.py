@@ -1,6 +1,7 @@
 # tests/domain/strategies/test_rsi2b.py
 
 # --- Python Standard Library ---
+from collections.abc import Callable
 from unittest.mock import MagicMock, patch
 
 # --- Third Party Libraries ---
@@ -12,8 +13,6 @@ import pytest
 from radar_core.domain.strategies.rsi2b import RsiTwoBands, _find_trades_2b, _get_out_range, _grid_search_2b_fused
 from radar_core.helpers.constants import DAILY, INTRADAY, WEEKLY
 from radar_core.models import Ratios
-
-
 
 
 def test_find_trades_2b_dwell_flicker_rejection() -> None:
@@ -132,7 +131,10 @@ def test_get_out_range_rsi2b(is_long: bool, in_val: int, expected_range: tuple[i
     assert _get_out_range(is_long, in_val) == expected_range
 
 
-def test_rsi2b_identify_filters_by_win_probability_threshold(sample_ohlcv_with_indicators_df: pl.DataFrame) -> None:
+def test_rsi2b_identify_filters_by_win_probability_threshold(
+    sample_ohlcv_with_indicators_df: pl.DataFrame,
+    capture_persisted_ratios: Callable[[RsiTwoBands], MagicMock],
+) -> None:
     """
     GIVEN RsiTwoBands strategy and candidate setups with win_probability below, at, and above threshold.
     WHEN identify() is executed with win_probability_threshold=0.5.
@@ -150,8 +152,7 @@ def test_rsi2b_identify_filters_by_win_probability_threshold(sample_ohlcv_with_i
         Ratios(net_profit=10.0, expected_percentage=1.0, win_probability=0.51),
     ]
 
-    mock_persist_ = MagicMock(return_value=1)
-    strategy_.persist_ratios = mock_persist_
+    mock_persist_ = capture_persisted_ratios(strategy_)
 
     with patch('radar_core.domain.strategies.rsi2b._grid_search_2b_fused', return_value=mock_candidates_), \
          patch('radar_core.domain.strategies.rsi2b._find_trades_2b', return_value=mock_trades_), \
@@ -161,5 +162,3 @@ def test_rsi2b_identify_filters_by_win_probability_threshold(sample_ohlcv_with_i
     assert mock_persist_.called
     persisted_ratios_ = mock_persist_.call_args[0][0]
     assert [r_.win_probability for r_ in persisted_ratios_] == [0.50, 0.51]
-
-

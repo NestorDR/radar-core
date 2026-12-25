@@ -14,9 +14,6 @@ class RatioRepository:
     Coordinates ratio persistence operations and their transaction boundaries.
     """
 
-    def __init__(self):
-        self.__ratio_crud = RatioCrud()
-
     def remove_unlisted_symbols(self,
                                 symbols: list[str]) -> int:
         """
@@ -26,7 +23,7 @@ class RatioRepository:
 
         :return: The number of deleted rows.
         """
-        return self.__ratio_crud.remove_unlisted_symbols(symbols)
+        return RatioCrud.remove_unlisted_symbols(symbols)
 
     def flag_in_process(self,
                         symbol: str,
@@ -44,7 +41,7 @@ class RatioRepository:
 
         :return: The number of rows updated.
         """
-        return self.__ratio_crud.flag_in_process(symbol, strategy_id, timeframe)
+        return RatioCrud.flag_in_process(symbol, strategy_id, timeframe)
 
     def persist_and_cleanup(self,
                             positive_ratios: list[Ratios],
@@ -65,12 +62,12 @@ class RatioRepository:
 
         with get_psycopg_connection() as conn_:
             if positive_ratios:
-                upserted_rows_ = self.__ratio_crud.upsert_many(
+                upserted_rows_ = RatioCrud.upsert_many(
                     positive_ratios,
                     conn=conn_
                 )
 
-            self.__ratio_crud.delete_flagged_in_process(
+            RatioCrud.delete_flagged_in_process(
                 symbol,
                 strategy_id,
                 timeframe,

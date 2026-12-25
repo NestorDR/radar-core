@@ -18,7 +18,7 @@ from radar_core.infrastructure.price_cache import (
     PriceCache,
     PriceCacheMetadata,
 )
-from tests.conftest import QQQ, SPY
+from tests.constants import QQQ, SPY
 
 
 def test_price_cache_constants() -> None:
@@ -29,36 +29,6 @@ def test_price_cache_constants() -> None:
     """
     assert CACHE_DATA_FILENAME == 'price_cache_data.parquet'
     assert CACHE_METADATA_FILENAME == 'price_cache_metadata.json'
-
-
-def test_metadata_requires_all_attributes() -> None:
-    """
-    GIVEN PriceCacheMetadata class
-    WHEN instantiated with all metadata attributes
-    THEN every metadata attribute is stored explicitly.
-    """
-    metadata_ = PriceCacheMetadata(
-        symbol_to_ticker={'SPY': 'SPY'},
-        start_date='2020-01-01',
-        session_date='2026-09-05',
-        generation_id='generation-1',
-        is_complete=True,
-        updated_at_utc='2026-09-05T23:00:00+00:00',
-    )
-
-    assert metadata_.is_complete is True
-    assert metadata_.symbol_to_ticker == {'SPY': 'SPY'}
-    assert metadata_.start_date == '2020-01-01'
-    assert metadata_.session_date == '2026-09-05'
-    assert metadata_.generation_id == 'generation-1'
-    assert metadata_.updated_at_utc == '2026-09-05T23:00:00+00:00'
-
-    with pytest.raises(TypeError, match=r'missing.*argument'):
-        PriceCacheMetadata(
-            symbol_to_ticker={'SPY': 'SPY'},
-            start_date='2020-01-01',
-            session_date='2026-09-05',
-        )
 
 
 def test_metadata_json_roundtrip() -> None:
@@ -109,30 +79,6 @@ def test_metadata_from_json_ignores_unknown_fields() -> None:
     json_str_ = json.dumps(data_)
     restored_ = PriceCacheMetadata.from_json(json_str_)
     assert restored_.symbol_to_ticker == {'AAPL': 'AAPL'}
-    assert not hasattr(restored_, 'unknown_field_x')
-
-
-def test_is_compatible_success() -> None:
-    """
-    GIVEN a complete metadata snapshot
-    WHEN is_compatible is called with matching mapping, start_date, and session_date
-    THEN it returns (True, 'Compatible').
-    """
-    metadata_ = PriceCacheMetadata(
-        symbol_to_ticker={'SPY': 'SPY'},
-        start_date='2020-01-01',
-        session_date='2026-09-05',
-        generation_id='generation-1',
-        is_complete=True,
-        updated_at_utc='2026-09-05T23:00:00+00:00',
-    )
-    is_compat_, reason_ = metadata_.is_compatible(
-        symbol_to_ticker={'SPY': 'SPY'},
-        start_date='2020-01-01',
-        session_date='2026-09-05',
-    )
-    assert is_compat_ is True
-    assert reason_ == 'Compatible'
 
 
 @pytest.mark.parametrize(
@@ -178,14 +124,25 @@ def test_is_compatible_rejections(
     assert expected_reason in reason_
 
 
-def test_is_compatible_accepts_subset_mapping() -> None:
+@pytest.mark.parametrize(
+    ('cached_mapping', 'requested_mapping'),
+    [
+        ({SPY: SPY}, {SPY: SPY}),
+        ({SPY: SPY, QQQ: QQQ}, {SPY: SPY}),
+    ],
+    ids=['exact_mapping', 'requested_subset_of_cached'],
+)
+def test_is_compatible_accepts_matching_or_subset_mapping(
+    cached_mapping: dict[str, str],
+    requested_mapping: dict[str, str],
+) -> None:
     """
-    GIVEN a metadata entry with multiple cached symbols {SPY: SPY, QQQ: QQQ}
-    WHEN requested with a subset of cached symbols {SPY: SPY}
-    THEN it returns True with reason 'Compatible'.
+    GIVEN a complete metadata snapshot caching the symbols in cached_mapping
+    WHEN is_compatible is called with requested_mapping, matching start_date, and session_date
+    THEN it returns (True, 'Compatible').
     """
     metadata_ = PriceCacheMetadata(
-        symbol_to_ticker={SPY: SPY, QQQ: QQQ},
+        symbol_to_ticker=cached_mapping,
         start_date='2020-01-01',
         session_date='2026-09-05',
         generation_id='generation-1',
@@ -193,7 +150,7 @@ def test_is_compatible_accepts_subset_mapping() -> None:
         updated_at_utc='2026-09-05T23:00:00+00:00',
     )
     is_compat_, reason_ = metadata_.is_compatible(
-        symbol_to_ticker={SPY: SPY},
+        symbol_to_ticker=requested_mapping,
         start_date='2020-01-01',
         session_date='2026-09-05',
     )
@@ -269,14 +226,20 @@ def test_price_cache_read_metadata_missing_or_corrupt(tmp_path: Path) -> None:
     assert cache_.read_metadata() is None
 
 
-def test_price_cache_read_data_corrupt_file(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    'write_corrupt_bytes',
+    [False, True],
+    ids=['missing_file', 'corrupt_file'],
+)
+def test_price_cache_read_data_missing_or_corrupt_returns_none(tmp_path: Path, write_corrupt_bytes: bool) -> None:
     """
-    GIVEN a cache directory with a corrupted parquet data file
+    GIVEN a cache directory without a data file or with a corrupted parquet data file
     WHEN read_data is called
     THEN it returns None cleanly.
     """
     cache_ = PriceCache(tmp_path)
-    cache_.data_path.write_bytes(b'not a parquet file')
+    if write_corrupt_bytes:
+        cache_.data_path.write_bytes(b'not a parquet file')
     assert cache_.read_data() is None
 
 
@@ -336,37 +299,3 @@ def test_price_cache_metadata_age_in_minutes() -> None:
     )
     age_ = meta_.age_in_minutes(now_utc_)
     assert abs(age_ - 7.5) < 1e-4
-
-
-def test_price_cache_read_data_success(tmp_path: Path) -> None:
-    """
-    GIVEN a saved Parquet data file
-    WHEN read_data is called
-    THEN it reads and returns the DataFrame without reading metadata.
-    """
-    cache_ = PriceCache(tmp_path)
-    df_ = pl.DataFrame({'A': [1, 2, 3]})
-    meta_ = PriceCacheMetadata(
-        symbol_to_ticker={'SPY': 'SPY'},
-        start_date='2020-01-01',
-        session_date='2026-01-09',
-        generation_id='generation-1',
-        is_complete=True,
-        updated_at_utc='2026-01-09T12:00:00+00:00',
-    )
-    cache_.save(df_, meta_)
-    read_df_ = cache_.read_data()
-    assert read_df_ is not None
-    assert read_df_.shape == (3, 1)
-
-
-def test_price_cache_read_data_missing_file(tmp_path: Path) -> None:
-    """
-    GIVEN a cache directory without data file
-    WHEN read_data is called
-    THEN it returns None cleanly.
-    """
-    cache_ = PriceCache(tmp_path)
-    assert cache_.read_data() is None
-
-

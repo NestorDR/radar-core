@@ -7,64 +7,37 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 # --- App modules ---
+from radar_core.infrastructure.crud import RatioCrud
 from radar_core.infrastructure.ratio_repository import RatioRepository
-from tests.conftest import NDQ, SPY
+from tests.constants import NDQ, SPY
 
 
-@pytest.mark.parametrize(
-    ('symbols', 'expected_count'),
-    [
-        ([SPY, NDQ], 6),
-        ([], 0),
-    ],
-    ids=['with_symbols', 'empty_symbols'],
-)
-def test_remove_unlisted_symbols_delegates_to_crud(symbols: list[str], expected_count: int) -> None:
+def test_remove_unlisted_symbols_delegates_to_crud() -> None:
     """
-    GIVEN a list of symbols (populated or empty)
+    GIVEN a list of symbols to keep
     WHEN remove_unlisted_symbols is called on RatioRepository
     THEN the request is delegated to the CRUD layer and its row count is returned.
     """
-    crud_ = MagicMock()
-    crud_.remove_unlisted_symbols.return_value = expected_count
+    symbols_ = [SPY, NDQ]
 
-    with patch(
-            'radar_core.infrastructure.ratio_repository.RatioCrud',
-            return_value=crud_
-    ):
-        repository_ = RatioRepository()
+    with patch.object(RatioCrud, 'remove_unlisted_symbols', return_value=6) as mock_remove_:
+        result_ = RatioRepository().remove_unlisted_symbols(symbols_)
 
-        result_ = repository_.remove_unlisted_symbols(symbols)
-
-    assert result_ == expected_count
-    crud_.remove_unlisted_symbols.assert_called_once_with(symbols)
+    assert result_ == 6
+    mock_remove_.assert_called_once_with(symbols_)
 
 
-def test_flag_in_process_uses_one_write_connection() -> None:
+def test_flag_in_process_delegates_to_crud_and_returns_row_count() -> None:
     """
-    GIVEN a ratio repository and an operation-scoped connection
+    GIVEN a symbol, strategy, and timeframe to flag
     WHEN flag_in_process is called
-    THEN the CRUD operation receives the scoped connection and returns its row count.
+    THEN the CRUD operation receives the same keys and its affected-row count is returned.
     """
-    crud_ = MagicMock()
-    crud_.flag_in_process.return_value = 3
-
-    with (
-        patch(
-            'radar_core.infrastructure.ratio_repository.RatioCrud',
-            return_value=crud_
-        )
-    ):
-        repository_ = RatioRepository()
-
-        result_ = repository_.flag_in_process(SPY, 1, 2)
+    with patch.object(RatioCrud, 'flag_in_process', return_value=3) as mock_flag_:
+        result_ = RatioRepository().flag_in_process(SPY, 1, 2)
 
     assert result_ == 3
-    crud_.flag_in_process.assert_called_once_with(
-        SPY,
-        1,
-        2,
-    )
+    mock_flag_.assert_called_once_with(SPY, 1, 2)
 
 
 def test_persist_and_cleanup_deletes_flags_when_no_positive_ratios_exist(
@@ -76,31 +49,17 @@ def test_persist_and_cleanup_deletes_flags_when_no_positive_ratios_exist(
     THEN upsert is skipped, cleanup is executed, and zero is returned.
     """
     repository_connection_, _, connection_scope_ = mock_connection_scope
-    crud_ = MagicMock()
 
-    with (
-        patch(
-            'radar_core.infrastructure.ratio_repository.RatioCrud',
-            return_value=crud_
-        ),
-        patch(
-            'radar_core.infrastructure.ratio_repository.get_psycopg_connection',
-            return_value=connection_scope_
-        ) as connection_factory_,
-    ):
-        repository_ = RatioRepository()
-
-        result_ = repository_.persist_and_cleanup([], SPY, 1, 2)
+    with patch.object(RatioCrud, 'upsert_many') as mock_upsert_, \
+            patch.object(RatioCrud, 'delete_flagged_in_process') as mock_delete_, \
+            patch('radar_core.infrastructure.ratio_repository.get_psycopg_connection',
+                  return_value=connection_scope_) as connection_factory_:
+        result_ = RatioRepository().persist_and_cleanup([], SPY, 1, 2)
 
     assert result_ == 0
     connection_factory_.assert_called_once_with()
-    crud_.upsert_many.assert_not_called()
-    crud_.delete_flagged_in_process.assert_called_once_with(
-        SPY,
-        1,
-        2,
-        conn=repository_connection_
-    )
+    mock_upsert_.assert_not_called()
+    mock_delete_.assert_called_once_with(SPY, 1, 2, conn=repository_connection_)
     connection_scope_.__exit__.assert_called_once_with(None, None, None)
 
 
@@ -110,35 +69,19 @@ def test_persist_and_cleanup_does_not_cleanup_when_upsert_fails(
     """
     GIVEN an upsert failure
     WHEN persist_and_cleanup is called
-    THEN the failure is propagated and cleanup is not executed.
+    THEN the failure is propagated, cleanup is not executed, and the transaction is rolled back.
     """
-    repository_connection_, _, connection_scope_ = mock_connection_scope
-    crud_ = MagicMock()
+    _, _, connection_scope_ = mock_connection_scope
     positive_ratios_ = [MagicMock()]
-    failure_ = RuntimeError('upsert failed')
-    crud_.upsert_many.side_effect = failure_
 
-    with (
-        patch(
-            'radar_core.infrastructure.ratio_repository.RatioCrud',
-            return_value=crud_
-        ),
-        patch(
-            'radar_core.infrastructure.ratio_repository.get_psycopg_connection',
-            return_value=connection_scope_
-        ),
-    ):
-        repository_ = RatioRepository()
-
+    with patch.object(RatioCrud, 'upsert_many', side_effect=RuntimeError('upsert failed')), \
+            patch.object(RatioCrud, 'delete_flagged_in_process') as mock_delete_, \
+            patch('radar_core.infrastructure.ratio_repository.get_psycopg_connection',
+                  return_value=connection_scope_):
         with pytest.raises(RuntimeError, match=r'upsert failed'):
-            repository_.persist_and_cleanup(
-                positive_ratios_,
-                SPY,
-                1,
-                2
-            )
+            RatioRepository().persist_and_cleanup(positive_ratios_, SPY, 1, 2)
 
-    crud_.delete_flagged_in_process.assert_not_called()
+    mock_delete_.assert_not_called()
     connection_scope_.__exit__.assert_called_once()
     assert connection_scope_.__exit__.call_args.args[0] is RuntimeError
 
@@ -149,45 +92,19 @@ def test_persist_and_cleanup_propagates_cleanup_failure(
     """
     GIVEN a successful upsert and a cleanup failure
     WHEN persist_and_cleanup is called
-    THEN the cleanup failure is propagated.
+    THEN the cleanup failure is propagated and both operations share the same transaction.
     """
     repository_connection_, _, connection_scope_ = mock_connection_scope
-    crud_ = MagicMock()
     positive_ratios_ = [MagicMock()]
-    cleanup_failure_ = RuntimeError('cleanup failed')
 
-    crud_.upsert_many.return_value = 3
-    crud_.delete_flagged_in_process.side_effect = cleanup_failure_
-
-    with (
-        patch(
-            'radar_core.infrastructure.ratio_repository.RatioCrud',
-            return_value=crud_
-        ),
-        patch(
-            'radar_core.infrastructure.ratio_repository.get_psycopg_connection',
-            return_value=connection_scope_
-        ),
-    ):
-        repository_ = RatioRepository()
-
+    with patch.object(RatioCrud, 'upsert_many', return_value=3) as mock_upsert_, \
+            patch.object(RatioCrud, 'delete_flagged_in_process', side_effect=RuntimeError('cleanup failed')) as mock_delete_, \
+            patch('radar_core.infrastructure.ratio_repository.get_psycopg_connection',
+                  return_value=connection_scope_):
         with pytest.raises(RuntimeError, match=r'cleanup failed'):
-            repository_.persist_and_cleanup(
-                positive_ratios_,
-                SPY,
-                1,
-                2
-            )
+            RatioRepository().persist_and_cleanup(positive_ratios_, SPY, 1, 2)
 
-    crud_.upsert_many.assert_called_once_with(
-        positive_ratios_,
-        conn=repository_connection_
-    )
-    crud_.delete_flagged_in_process.assert_called_once_with(
-        SPY,
-        1,
-        2,
-        conn=repository_connection_
-    )
+    mock_upsert_.assert_called_once_with(positive_ratios_, conn=repository_connection_)
+    mock_delete_.assert_called_once_with(SPY, 1, 2, conn=repository_connection_)
     connection_scope_.__exit__.assert_called_once()
     assert connection_scope_.__exit__.call_args.args[0] is RuntimeError

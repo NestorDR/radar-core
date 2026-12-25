@@ -41,14 +41,7 @@ class SecurityRepository:
 
         :param verbosity_level: Minimum importance level of messages reporting the process progress.
         """
-        self.__security_crud = SecurityCrud()
         self.verbosity_level = verbosity_level
-
-    def __del__(self):
-        """
-        Destructor fallback to ensure resource release if close() was not called explicitly.
-        """
-        del self.__security_crud
 
     def _get_or_create_security(self, symbol: str) -> Securities | None:
         """
@@ -60,7 +53,7 @@ class SecurityRepository:
         """
         try:
             # Check if the security already exists
-            security_ = self.__security_crud.get_by_symbol(symbol)
+            security_ = SecurityCrud.get_by_symbol(symbol)
             if security_:
                 return security_
 
@@ -103,7 +96,7 @@ class SecurityRepository:
                 is_shortable=False,
                 is_crypto=is_crypto_,
                 is_near_continuous=is_near_continuous_)
-            self.__security_crud.add_security(new_security_)
+            SecurityCrud.add_security(new_security_)
 
             message_ = f'Added new security: {symbol} to the DB.'
             verbose(message_, INFO, self.verbosity_level)
@@ -117,31 +110,27 @@ class SecurityRepository:
             logger_.warning(message_)
             return None
 
-    def _get_ticker(self, symbol: str, provider_id: int = YAHOO_ID) -> str:
+    @staticmethod
+    def _resolve_ticker(security_: Securities, provider_id: int = YAHOO_ID) -> str:
         """
-        Fetches the appropriate ticker (synonym) for the given symbol and provider.
+        Fetches the appropriate ticker (synonym) for an existing security and provider.
+        Takes the security instance so callers that already hold it do not query it again.
 
-        Parameters:
-        :param symbol: Security symbol for which the ticker is to be retrieved.
+        :param security_: Security whose ticker is to be resolved.
         :param provider_id: The ID of the provider to fetch the synonym for. Defaults to YAHOO_ID.
 
-        :returns: The corresponding ticker or the provided symbol if no synonym is found.
+        :return: The corresponding ticker or the security symbol if no synonym is found.
         """
-        security_ = self._get_or_create_security(symbol)
+        # If the synonym list has the symbol's synonym (ticker) in Yahoo, get it
+        synonym_ = next((synonym for synonym in security_.synonyms if synonym.provider_id == provider_id), None)
 
-        if security_:
-            # If the synonym list has the symbol's synonym (ticker) in Yahoo, get it
-            synonym_ = next((synonym for synonym in security_.synonyms if synonym.provider_id == provider_id), None)
+        if not synonym_:
+            # Search a synonym in the DB
+            synonym_ = SecurityCrud.get_synonym(security_.id, provider_id)
+            if synonym_:
+                security_.synonyms.append(synonym_)
 
-            if not synonym_:
-                # Search a synonym in the DB
-                synonym_ = self.__security_crud.get_synonym(security_.id, provider_id)
-                if synonym_:
-                    security_.synonyms.append(synonym_)
-
-            return synonym_.ticker if synonym_ else security_.symbol
-
-        return symbol
+        return synonym_.ticker if synonym_ else security_.symbol
 
     def map_symbol_to_ticker(self, symbols: list[str], provider_id: int = YAHOO_ID) -> dict[str, str]:
         """
@@ -156,14 +145,14 @@ class SecurityRepository:
         if not symbols:
             return {}
 
-        ticker_map_ = self.__security_crud.get_tickers_by_symbols(symbols, provider_id)
+        ticker_map_ = SecurityCrud.get_tickers_by_symbols(symbols, provider_id)
 
         # Identify missing symbols and auto-create them in DB if found on Yahoo Finance
         for symbol in symbols:
             if symbol not in ticker_map_:
                 security_ = self._get_or_create_security(symbol)
                 if security_:
-                    ticker_map_[symbol] = self._get_ticker(symbol, provider_id)
+                    ticker_map_[symbol] = self._resolve_ticker(security_, provider_id)
 
         # Preserve the original order of input symbols
         return {
@@ -180,7 +169,7 @@ class SecurityRepository:
 
         :return: Set of shortable symbols.
         """
-        return self.__security_crud.get_shortable_symbols(symbols)
+        return SecurityCrud.get_shortable_symbols(symbols)
 
     def get_bear_symbols(self, symbols: list[str]) -> set[str]:
         """
@@ -190,4 +179,4 @@ class SecurityRepository:
 
         :return: Set of bear symbols.
         """
-        return self.__security_crud.get_bear_symbols(symbols)
+        return SecurityCrud.get_bear_symbols(symbols)

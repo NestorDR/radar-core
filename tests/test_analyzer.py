@@ -14,7 +14,7 @@ import pytest
 from radar_core.analyzer import analyze, analyzer, process_symbol
 from radar_core.domain.strategies import EvaluableStrategies, RsiStrategyABC
 from radar_core.helpers.constants import DAILY
-from tests.conftest import QQQ, SOXS, SPY, SQQQ
+from tests.constants import QQQ, SOXS, SPY, SQQQ
 
 
 def test_analyze_injects_price_action_masks_when_configured(
@@ -191,9 +191,9 @@ def test_process_symbol_propagates_is_bear_flag(
         )
 
     assert mock_analyze_.called
-    daily_call_ = mock_analyze_.call_args_list[0]
-    is_bear_arg_ = daily_call_.kwargs.get('is_bear', daily_call_.args[5] if len(daily_call_.args) > 5 else None)
-    assert is_bear_arg_ is expected_is_bear
+    # process_symbol passes analyze arguments positionally: (timeframe, symbol, only_long, prices_df, strategies, is_bear, ...)
+    daily_call_args_ = mock_analyze_.call_args_list[0].args
+    assert daily_call_args_[5] is expected_is_bear
 
 
 def test_analyzer_resolves_shortable_and_bear_symbols_via_security_repository() -> None:
@@ -225,6 +225,3 @@ def test_analyzer_resolves_shortable_and_bear_symbols_via_security_repository() 
     mock_repo_cls_.assert_called_once()
     mock_repo_.get_shortable_symbols.assert_called_once_with([SPY])
     mock_repo_.get_bear_symbols.assert_called_once_with([SPY])
-
-
-

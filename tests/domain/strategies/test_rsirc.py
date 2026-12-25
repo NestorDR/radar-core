@@ -1,16 +1,17 @@
 # tests/domain/strategies/test_rsirc.py
 
 # --- Python Standard Library ---
+from collections.abc import Callable
 from unittest.mock import MagicMock, patch
 
 # --- Third Party Libraries ---
 import numpy as np
 import polars as pl
+
+# --- App modules ---
 from radar_core.domain.strategies.rsirc import RsiRollerCoaster, _find_trades_rc, _get_out_range
 from radar_core.helpers.constants import DAILY
 from radar_core.models import Ratios
-
-
 
 
 def test_find_trades_rc_complete_lifecycle() -> None:
@@ -119,9 +120,10 @@ def test_get_out_range_rsirc() -> None:
     assert _get_out_range(False, 85, 10) == (16, 82)
 
 
-
-
-def test_rsirc_identify_filters_by_win_probability_threshold(sample_ohlcv_with_indicators_df: pl.DataFrame) -> None:
+def test_rsirc_identify_filters_by_win_probability_threshold(
+    sample_ohlcv_with_indicators_df: pl.DataFrame,
+    capture_persisted_ratios: Callable[[RsiRollerCoaster], MagicMock],
+) -> None:
     """
     GIVEN RsiRollerCoaster strategy with candidates having win_probability below, at, and above threshold.
     WHEN identify() is executed with win_probability_threshold=0.5.
@@ -139,8 +141,7 @@ def test_rsirc_identify_filters_by_win_probability_threshold(sample_ohlcv_with_i
         Ratios(net_profit=10.0, expected_percentage=1.0, win_probability=0.51),
     ]
 
-    mock_persist_ = MagicMock(return_value=1)
-    strategy_.persist_ratios = mock_persist_
+    mock_persist_ = capture_persisted_ratios(strategy_)
 
     with patch('radar_core.domain.strategies.rsirc._grid_search_rc_fused', return_value=mock_candidates_), \
          patch('radar_core.domain.strategies.rsirc._find_trades_rc', return_value=mock_trades_), \
@@ -150,4 +151,3 @@ def test_rsirc_identify_filters_by_win_probability_threshold(sample_ohlcv_with_i
     assert mock_persist_.called
     persisted_ratios_ = mock_persist_.call_args[0][0]
     assert [r_.win_probability for r_ in persisted_ratios_] == [0.50, 0.51]
-

@@ -4,7 +4,6 @@
 from collections.abc import Callable
 from datetime import date
 import inspect
-from unittest.mock import patch
 
 # --- Third Party Libraries ---
 import numpy as np
@@ -15,8 +14,6 @@ import pytest
 from radar_core.domain.strategies import MovingAverage, RsiRollerCoaster, RsiTwoBands, StrategyABC
 from radar_core.domain.strategies.base_strategy import AnalysisContext, RsiStrategyABC, _find_stop_loss_bars
 from radar_core.helpers.constants import DAILY, SMA, WEEKLY
-from radar_core.infrastructure.crud import StrategyCrud
-from radar_core.models import Strategies
 from radar_core.settings import get_settings
 
 
@@ -96,32 +93,6 @@ def test_set_stop_loss_backwards_compatibility(
     assert 'Atr' in result_df_.columns
 
 
-def test_identify_where_to_stop_loss_daily_and_weekly(
-    ohlcv_factory: Callable[..., pl.DataFrame],
-) -> None:
-    """
-    GIVEN a price DataFrame and close prices array.
-    WHEN identify_where_to_stop_loss is called for DAILY and WEEKLY timeframes.
-    THEN stop loss columns and trigger bar numbers are generated.
-    """
-    df_ = ohlcv_factory(35)
-    close_prices_ = df_['Close'].to_numpy()
-
-    # Test Daily
-    result_daily_ = RsiStrategyABC.identify_where_to_stop_loss(DAILY, df_, close_prices_)
-    assert {'LongStopLoss', 'ShortStopLoss', 'BarNumberForLongStop', 'BarNumberForShortStop'}.issubset(
-        result_daily_.columns
-    )
-    assert result_daily_['BarNumberForLongStop'].dtype == pl.Int32
-    assert result_daily_['BarNumberForShortStop'].dtype == pl.Int32
-
-    # Test Weekly
-    result_weekly_ = RsiStrategyABC.identify_where_to_stop_loss(WEEKLY, df_, close_prices_)
-    assert {'LongStopLoss', 'ShortStopLoss', 'BarNumberForLongStop', 'BarNumberForShortStop'}.issubset(
-        result_weekly_.columns
-    )
-
-
 def test_stop_loss_jit_parity_with_synthetic_data() -> None:
     """
     GIVEN synthetic price series and stop loss levels.
@@ -177,6 +148,8 @@ def test_identify_where_to_stop_loss_parity_on_real_market_data(frozen_spy_price
     assert 'BarNumberForLongStop' in result_df_.columns
     assert 'BarNumberForShortStop' in result_df_.columns
     assert result_df_.height == frozen_spy_prices.height
+    assert result_df_['BarNumberForLongStop'].dtype == pl.Int32
+    assert result_df_['BarNumberForShortStop'].dtype == pl.Int32
 
     # Check that calling again returns the cached DataFrame immediately
     cached_df_ = RsiStrategyABC.identify_where_to_stop_loss(DAILY, result_df_, close_prices_)
@@ -195,96 +168,53 @@ def test_identify_where_to_stop_loss_parity_on_real_market_data(frozen_spy_price
     np.testing.assert_array_equal(result_df_['BarNumberForShortStop'].to_numpy(), short_legacy_)
 
 
-def test_rsi_strategy_abc_get_current_indicators() -> None:
+@pytest.mark.parametrize(
+    ('data', 'expected'),
+    [
+        (
+            {'Rsi': [45.123, 50.456, 55.449], 'MogalefUpper': [120.555, 125.649, 128.531],
+             'MogalefLower': [110.123, 115.449, 118.219]},
+            {'rsi': 55.4, 'up': 128.5, 'low': 118.2},
+        ),
+        (
+            {'Rsi': [45.1, 50.4, None], 'MogalefUpper': [120.5, 125.6, None],
+             'MogalefLower': [110.1, 115.4, 118.2]},
+            {'rsi': None, 'up': None, 'low': 118.2},
+        ),
+    ],
+    ids=['all_values_present', 'null_latest_rsi_and_upper'],
+)
+def test_rsi_strategy_abc_get_current_indicators_rounds_and_tolerates_nulls(
+    data: dict[str, list[float | None]],
+    expected: dict[str, float | None],
+) -> None:
     """
-    GIVEN a Polars DataFrame with Rsi, MogalefUpper, and MogalefLower columns.
+    GIVEN a Polars DataFrame with Rsi, MogalefUpper, and MogalefLower columns, optionally null at the latest bar.
     WHEN RsiStrategyABC.get_current_indicators is called.
-    THEN it returns a dictionary with 'rsi', 'up', and 'low' rounded to 1 decimal place.
+    THEN it returns 'rsi', 'up', and 'low' rounded to 1 decimal place, with None for null fields and no TypeError.
     """
-    df_ = pl.DataFrame({
-        'Rsi': [45.123, 50.456, 55.449],
-        'MogalefUpper': [120.555, 125.649, 128.531],
-        'MogalefLower': [110.123, 115.449, 118.219],
-    })
-    indicators_ = RsiStrategyABC.get_current_indicators(df_)
-
-    assert indicators_ == {'rsi': 55.4, 'up': 128.5, 'low': 118.2}
+    indicators_ = RsiStrategyABC.get_current_indicators(pl.DataFrame(data))
+    assert indicators_ == expected
 
 
-def test_rsi_strategy_abc_get_current_indicators_with_null_values() -> None:
+@pytest.mark.parametrize(
+    ('current_indicators', 'expected_serialized'),
+    [
+        ({'sma': 112.5}, '{"sma": 112.5}'),
+        (None, None),
+    ],
+    ids=['with_current_indicators', 'omitted_current_indicators_fallback'],
+)
+def test_perfile_performance_serializes_current_indicators_or_falls_back_to_none(
+    current_indicators: dict | None,
+    expected_serialized: str | None,
+) -> None:
     """
-    GIVEN a Polars DataFrame where Rsi, MogalefUpper, or MogalefLower contains null values at the latest bar.
-    WHEN RsiStrategyABC.get_current_indicators is called.
-    THEN it gracefully returns None for null fields without raising a TypeError.
-    """
-    df_nulls_ = pl.DataFrame({
-        'Rsi': [45.1, 50.4, None],
-        'MogalefUpper': [120.5, 125.6, None],
-        'MogalefLower': [110.1, 115.4, 118.2],
-    })
-    indicators_ = RsiStrategyABC.get_current_indicators(df_nulls_)
-
-    assert indicators_ == {'rsi': None, 'up': None, 'low': 118.2}
-
-
-def test_perfile_performance_with_current_indicators() -> None:
-    """
-    GIVEN an AnalysisContext, price data, and a current_indicators dictionary.
+    GIVEN an AnalysisContext, price data, and optionally a current_indicators dictionary.
     WHEN StrategyABC.perfile_performance is executed.
-    THEN the returned Ratios object has current_indicators populated with the serialized JSON string.
+    THEN current_indicators is serialized to JSON when provided and is None otherwise.
     """
-    mock_strategy_ = Strategies(id=1, acronym=SMA, name='Moving Average')
-    with patch.object(StrategyCrud, 'get_by_acronym', return_value=mock_strategy_):
-        strategy_ = MovingAverage(SMA, 'Close', 'Sma')
-
-    analysis_context_ = AnalysisContext(
-        symbol='TEST',
-        timeframe=DAILY,
-        from_date=date(2025, 1, 1),
-        to_date=date(2025, 1, 30),
-        initial_price=100.0,
-        final_price=110.0,
-        last_bar_number=29,
-        future_bar_number=30,
-    )
-
-    close_prices_ = np.array([100.0, 105.0, 110.0, 115.0], dtype=np.float64)
-    percent_changes_ = np.array([0.0, 0.05, 0.0476, 0.0455], dtype=np.float64)
-    prices_df_ = pl.DataFrame({
-        'Date': [date(2025, 1, 1), date(2025, 1, 2), date(2025, 1, 3), date(2025, 1, 4)],
-        'Close': close_prices_,
-        'PercentChange': percent_changes_,
-        'BarNumber': [0, 1, 2, 3],
-    })
-
-    inputs_ = {'period': 20}
-    current_indicators_ = {'sma': 112.5}
-    input_bars_ = np.array([0], dtype=np.int32)
-    output_bars_ = np.array([3], dtype=np.int32)
-
-    ratios_ = strategy_.perfile_performance(
-        analysis_context_,
-        inputs_,
-        input_bars_,
-        output_bars_,
-        close_prices_,
-        prices_df_,
-        current_indicators_,
-    )
-
-    assert ratios_ is not None
-    assert ratios_.current_indicators == '{"sma": 112.5}'
-
-
-def test_perfile_performance_without_current_indicators_fallback() -> None:
-    """
-    GIVEN an AnalysisContext and trade arrays without current_indicators specified.
-    WHEN StrategyABC.perfile_performance is executed.
-    THEN the returned Ratios object has current_indicators set to None.
-    """
-    mock_strategy_ = Strategies(id=1, acronym=SMA, name='Moving Average')
-    with patch.object(StrategyCrud, 'get_by_acronym', return_value=mock_strategy_):
-        strategy_ = MovingAverage(SMA, 'Close', 'Sma')
+    strategy_ = MovingAverage(SMA, 'Close', 'Sma')
 
     analysis_context_ = AnalysisContext(
         symbol='TEST',
@@ -317,10 +247,11 @@ def test_perfile_performance_without_current_indicators_fallback() -> None:
         output_bars_,
         close_prices_,
         prices_df_,
+        current_indicators,
     )
 
     assert ratios_ is not None
-    assert ratios_.current_indicators is None
+    assert ratios_.current_indicators == expected_serialized
 
 
 def test_strategy_identify_signatures_conform_to_lsp() -> None:
@@ -352,35 +283,25 @@ def test_strategy_identify_signatures_conform_to_lsp() -> None:
         assert cls_sig_.parameters['verbosity_level'].default == base_sig_.parameters['verbosity_level'].default
 
 
-def test_identify_where_to_stop_loss_daily_clamping() -> None:
+@pytest.mark.parametrize(
+    ('timeframe', 'expected_long', 'expected_short'),
+    [
+        # Daily default cap is 12%: 100 * 0.88 and 100 * 1.12
+        (DAILY, 88.0, 112.0),
+        # Weekly default cap is 18%: 100 * 0.82 and 100 * 1.18
+        (WEEKLY, 82.0, 118.0),
+    ],
+    ids=['daily_cap_12_percent', 'weekly_cap_18_percent'],
+)
+def test_identify_where_to_stop_loss_clamps_wide_corridors_to_timeframe_cap(
+    timeframe: int,
+    expected_long: float,
+    expected_short: float,
+) -> None:
     """
-    GIVEN a price DataFrame with wide Mogalef stop loss corridors (> 12% from Close)
-    WHEN identify_where_to_stop_loss is evaluated on the DAILY timeframe with default 12% cap
-    THEN LongStopLoss is clamped to Close * 0.88 and ShortStopLoss is clamped to Close * 1.12.
-    """
-    df_ = pl.DataFrame({
-        'Date': [date(2025, 1, 1), date(2025, 1, 2), date(2025, 1, 3)],
-        'Open': [100.0, 100.0, 100.0],
-        'High': [105.0, 105.0, 105.0],
-        'Low': [95.0, 95.0, 95.0],
-        'Close': [100.0, 100.0, 100.0],
-        'BarNumber': [0, 1, 2],
-        'LongStopLoss': [70.0, 75.0, 80.0],
-        'ShortStopLoss': [130.0, 125.0, 120.0],
-    })
-    close_prices_ = df_['Close'].to_numpy()
-
-    result_df_ = RsiStrategyABC.identify_where_to_stop_loss(DAILY, df_, close_prices_)
-
-    assert np.allclose(result_df_['LongStopLoss'].to_numpy(), [88.0, 88.0, 88.0])
-    assert np.allclose(result_df_['ShortStopLoss'].to_numpy(), [112.0, 112.0, 112.0])
-
-
-def test_identify_where_to_stop_loss_weekly_clamping() -> None:
-    """
-    GIVEN a price DataFrame with wide Mogalef stop loss corridors (> 18% from Close)
-    WHEN identify_where_to_stop_loss is evaluated on the WEEKLY timeframe with default 18% cap
-    THEN LongStopLoss is clamped to Close * 0.82 and ShortStopLoss is clamped to Close * 1.18.
+    GIVEN a price DataFrame with Mogalef stop loss corridors wider than the timeframe cap relative to Close.
+    WHEN identify_where_to_stop_loss is evaluated on the DAILY or WEEKLY timeframe with default caps.
+    THEN LongStopLoss and ShortStopLoss are clamped to Close * (1 -/+ cap).
     """
     df_ = pl.DataFrame({
         'Date': [date(2025, 1, 1), date(2025, 1, 8), date(2025, 1, 15)],
@@ -394,16 +315,17 @@ def test_identify_where_to_stop_loss_weekly_clamping() -> None:
     })
     close_prices_ = df_['Close'].to_numpy()
 
-    result_df_ = RsiStrategyABC.identify_where_to_stop_loss(WEEKLY, df_, close_prices_)
+    result_df_ = RsiStrategyABC.identify_where_to_stop_loss(timeframe, df_, close_prices_)
 
-    assert np.allclose(result_df_['LongStopLoss'].to_numpy(), [82.0, 82.0, 82.0])
-    assert np.allclose(result_df_['ShortStopLoss'].to_numpy(), [118.0, 118.0, 118.0])
+    assert np.allclose(result_df_['LongStopLoss'].to_numpy(), [expected_long] * 3)
+    assert np.allclose(result_df_['ShortStopLoss'].to_numpy(), [expected_short] * 3)
 
 
-def test_identify_where_to_stop_loss_preserves_tighter_corridors() -> None:
+@pytest.mark.parametrize('timeframe', [DAILY, WEEKLY], ids=['daily_cap_12_percent', 'weekly_cap_18_percent'])
+def test_identify_where_to_stop_loss_preserves_tighter_corridors(timeframe: int) -> None:
     """
-    GIVEN a price DataFrame where Mogalef stop loss corridors are narrower than the clamping cap (e.g. 5% span)
-    WHEN identify_where_to_stop_loss is evaluated
+    GIVEN a price DataFrame where Mogalef stop loss corridors are narrower than the timeframe cap (5% and 4% spans)
+    WHEN identify_where_to_stop_loss is evaluated on DAILY or WEEKLY
     THEN LongStopLoss and ShortStopLoss retain the tighter Mogalef levels without artificial widening.
     """
     df_ = pl.DataFrame({
@@ -418,15 +340,9 @@ def test_identify_where_to_stop_loss_preserves_tighter_corridors() -> None:
     })
     close_prices_ = df_['Close'].to_numpy()
 
-    # Daily cap is 12%, but Mogalef is tighter (5% / 4%)
-    result_daily_ = RsiStrategyABC.identify_where_to_stop_loss(DAILY, df_, close_prices_)
-    assert np.allclose(result_daily_['LongStopLoss'].to_numpy(), [95.0, 192.0])
-    assert np.allclose(result_daily_['ShortStopLoss'].to_numpy(), [105.0, 208.0])
-
-    # Weekly cap is 18%, but Mogalef is tighter (5% / 4%)
-    result_weekly_ = RsiStrategyABC.identify_where_to_stop_loss(WEEKLY, df_, close_prices_)
-    assert np.allclose(result_weekly_['LongStopLoss'].to_numpy(), [95.0, 192.0])
-    assert np.allclose(result_weekly_['ShortStopLoss'].to_numpy(), [105.0, 208.0])
+    result_df_ = RsiStrategyABC.identify_where_to_stop_loss(timeframe, df_, close_prices_)
+    assert np.allclose(result_df_['LongStopLoss'].to_numpy(), [95.0, 192.0])
+    assert np.allclose(result_df_['ShortStopLoss'].to_numpy(), [105.0, 208.0])
 
 
 def test_identify_where_to_stop_loss_disabled_cap(
@@ -481,6 +397,3 @@ def test_identify_where_to_stop_loss_full_calculation_respects_clamping(
     max_allowed_short_weekly_ = result_weekly_['Close'] * (1.0 + 0.18)
     assert (result_weekly_['LongStopLoss'] >= min_allowed_long_weekly_ - 1e-9).all()
     assert (result_weekly_['ShortStopLoss'] <= max_allowed_short_weekly_ + 1e-9).all()
-
-
-

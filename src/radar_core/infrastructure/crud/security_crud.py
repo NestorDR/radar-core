@@ -57,11 +57,10 @@ class SecurityCrud(BaseCrud):
     def __init__(self):
         super().__init__(Securities)
 
-    def get_by_symbol(self,
-                      symbol: str,
+    @staticmethod
+    def get_by_symbol(symbol: str,
                       provider_id: int | None = None,
                       conn: Connection | None = None) -> Securities | None:
-
         """
         Get security based on its symbol, optionally with a synonym ticker.
 
@@ -81,7 +80,7 @@ class SecurityCrud(BaseCrud):
                 security_ = Securities(**dict(zip(SECURITIES_COLUMNS, security_row_, strict=True)))
 
                 if provider_id:
-                    synonym_ = self.get_synonym(security_.id, provider_id, conn=conn_)
+                    synonym_ = SecurityCrud.get_synonym(security_.id, provider_id, conn=conn_)
                     if synonym_:
                         security_.synonyms.append(synonym_)
 

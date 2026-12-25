@@ -74,9 +74,9 @@ class Settings:
         """
         self._module_folder = Path(__file__).resolve().parent
 
-        # Load environment variables
-        self.verbosity_level = self._initialize_environment()
+        # Resolve the application environment once; the .env loading decision and the providers both read it
         self.app_environment = (os.getenv('RADAR_ENV') or 'dev').strip().lower()
+        self.verbosity_level = self._initialize_environment()
         self.clean_unlisted = self._parse_bool('RADAR_CLEAN_UNLISTED', False)
         self.log_config = self._get_log_config(log_filename)
         self.max_workers = self._get_max_workers()
@@ -112,25 +112,23 @@ class Settings:
 
     def _initialize_environment(self) -> int:
         """
-        If the RADAR_ENV environment variable is 'dev', loads the .env file and configures the log/verbosity level.
+        If the application environment is 'dev', loads the .env file and configures the log/verbosity level.
         Otherwise, it sets the verbosity level based on the variable from the real environment or default.
+        Requires self.app_environment to be resolved beforehand.
 
         :return: The resolved logging verbosity level integer.
         """
         message_verbosity_level_ = DEBUG
-        if (os.getenv('RADAR_ENV') or 'dev') == 'dev':
-            # Attempts to find an .env file in the current directory or any of its parent dirs up to 2 levels.
-            env_path_ = dotenvy_py.find_upwards(str(self._module_folder / '.env'), 2)
+        if self.app_environment == 'dev':
+            env_path_ = self._load_env_file()
             if env_path_:
-                # Load the environment variables from the file
-                dotenvy_py.from_filename(env_path_)
                 message_ = f'Found and loaded environment vars file {env_path_}'
             else:
-                # Carry on without loading and sets the verbosity level based on the real environment or default.
-                message_ = f'No environment variables file found ({env_path_}), Continuing without it.'
+                # Carry on without a .env file; the verbosity level comes from the real environment or default.
+                message_ = 'No environment variables file found, continuing without it.'
                 message_verbosity_level_ = WARNING
         else:
-            message_ = f'RADAR_ENV is in mode `{os.getenv('RADAR_ENV')}`.'
+            message_ = f'RADAR_ENV is in mode `{self.app_environment}`.'
 
         # Set logging/verbosity level based on the env vars from the real environment or `.env` file read
         verbosity_level_ = self._get_log_level()
@@ -138,6 +136,17 @@ class Settings:
         verbose(message_, message_verbosity_level_, verbosity_level_)
 
         return verbosity_level_
+
+    def _load_env_file(self) -> str | None:
+        """
+        Finds the .env file in the module folder or up to 2 parent directories and loads its variables.
+
+        :return: Path of the loaded .env file, or None when no file is found.
+        """
+        env_path_ = dotenvy_py.find_upwards(str(self._module_folder / '.env'), 2)
+        if env_path_:
+            dotenvy_py.from_filename(env_path_)
+        return env_path_
 
     @staticmethod
     def _get_log_level() -> int:

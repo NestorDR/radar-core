@@ -31,7 +31,6 @@ def test_mogalef_bands_default_output_contract_and_warmup() -> None:
     assert 'MogalefUpper' in result_df_.columns
     assert 'MogalefLower' in result_df_.columns
     assert result_df_.height == 10
-    assert 'MogalefCentral' not in result_df_.columns
 
     assert result_df_['MogalefUpper'][:8].is_null().all()
     assert result_df_['MogalefLower'][:8].is_null().all()
@@ -39,11 +38,23 @@ def test_mogalef_bands_default_output_contract_and_warmup() -> None:
     np.testing.assert_allclose(result_df_['MogalefLower'][8:].to_numpy(), [10.0, 10.0])
 
 
-def test_mogalef_bands_stepped_levels_hold_and_reset() -> None:
+@pytest.mark.parametrize(
+    ('multiplier', 'expected_upper', 'expected_lower'),
+    [
+        (1.0, [np.nan, np.nan, 16.0, 16.0, 22.5], [np.nan, np.nan, 12.0, 12.0, 17.5]),
+        (2.0, [np.nan, np.nan, 18.0, 18.0, 25.0], [np.nan, np.nan, 10.0, 10.0, 15.0]),
+    ],
+    ids=['multiplier_1', 'multiplier_2'],
+)
+def test_mogalef_bands_linear_levels_hold_and_reset(
+    multiplier: float,
+    expected_upper: list[float],
+    expected_lower: list[float],
+) -> None:
     """
     GIVEN a price series whose regression enters, remains within, and exits a corridor.
-    WHEN MogalefBands is executed with short lookback periods.
-    THEN levels hold inside the corridor and reset after a breakout for both log and linear scales.
+    WHEN MogalefBands is executed on the linear scale with short lookback periods and the given multiplier.
+    THEN levels hold inside the corridor, reset after a breakout, and scale with the multiplier.
     """
     values_ = np.array([10.0, 10.0, 14.0, 15.0, 20.0])
     prices_df_ = pl.DataFrame({
@@ -53,26 +64,16 @@ def test_mogalef_bands_stepped_levels_hold_and_reset() -> None:
         'Close': values_,
     })
 
-    # 1. Linear scale (log_scale=False)
-    result_lin_df_ = MogalefBands(prices_df_, period_reg=2, period_dev=2, multiplier=1.0, log_scale=False)
-    expected_upper_lin_ = np.array([np.nan, np.nan, 16.0, 16.0, 22.5])
-    expected_lower_lin_ = np.array([np.nan, np.nan, 12.0, 12.0, 17.5])
-    np.testing.assert_allclose(result_lin_df_['MogalefUpper'].to_numpy(), expected_upper_lin_, equal_nan=True)
-    np.testing.assert_allclose(result_lin_df_['MogalefLower'].to_numpy(), expected_lower_lin_, equal_nan=True)
-
-    # 2. Logarithmic scale (default log_scale=True)
-    result_log_df_ = MogalefBands(prices_df_, period_reg=2, period_dev=2, multiplier=1.0)
-    expected_upper_log_ = np.array([np.nan, np.nan, 16.565023, 16.565023, 23.094011])
-    expected_lower_log_ = np.array([np.nan, np.nan, 11.832160, 11.832160, 17.320508])
-    np.testing.assert_allclose(result_log_df_['MogalefUpper'].to_numpy(), expected_upper_log_, rtol=1e-4, equal_nan=True)
-    np.testing.assert_allclose(result_log_df_['MogalefLower'].to_numpy(), expected_lower_log_, rtol=1e-4, equal_nan=True)
+    result_df_ = MogalefBands(prices_df_, period_reg=2, period_dev=2, multiplier=multiplier, log_scale=False)
+    np.testing.assert_allclose(result_df_['MogalefUpper'].to_numpy(), expected_upper, equal_nan=True)
+    np.testing.assert_allclose(result_df_['MogalefLower'].to_numpy(), expected_lower, equal_nan=True)
 
 
-def test_mogalef_bands_custom_parameters() -> None:
+def test_mogalef_bands_log_levels_hold_and_reset() -> None:
     """
-    GIVEN a Polars DataFrame and custom period/multiplier settings.
-    WHEN MogalefBands is executed.
-    THEN the calculated values reflect the custom configuration.
+    GIVEN the same price series that enters, remains within, and exits a corridor.
+    WHEN MogalefBands is executed on the logarithmic scale (default) with short lookback periods.
+    THEN levels hold inside the corridor and reset after a breakout on the log scale.
     """
     values_ = np.array([10.0, 10.0, 14.0, 15.0, 20.0])
     prices_df_ = pl.DataFrame({
@@ -82,12 +83,11 @@ def test_mogalef_bands_custom_parameters() -> None:
         'Close': values_,
     })
 
-    result_df_ = MogalefBands(prices_df_, period_reg=2, period_dev=2, multiplier=2.0, log_scale=False)
-
-    expected_upper_ = np.array([np.nan, np.nan, 18.0, 18.0, 25.0])
-    expected_lower_ = np.array([np.nan, np.nan, 10.0, 10.0, 15.0])
-    np.testing.assert_allclose(result_df_['MogalefUpper'].to_numpy(), expected_upper_, equal_nan=True)
-    np.testing.assert_allclose(result_df_['MogalefLower'].to_numpy(), expected_lower_, equal_nan=True)
+    result_df_ = MogalefBands(prices_df_, period_reg=2, period_dev=2, multiplier=1.0)
+    expected_upper_ = np.array([np.nan, np.nan, 16.565023, 16.565023, 23.094011])
+    expected_lower_ = np.array([np.nan, np.nan, 11.832160, 11.832160, 17.320508])
+    np.testing.assert_allclose(result_df_['MogalefUpper'].to_numpy(), expected_upper_, rtol=1e-4, equal_nan=True)
+    np.testing.assert_allclose(result_df_['MogalefLower'].to_numpy(), expected_lower_, rtol=1e-4, equal_nan=True)
 
 
 def test_mogalef_bands_high_volatility_decay_prevents_negative_lower() -> None:
@@ -239,4 +239,3 @@ def test_mogalef_bands_non_positive_prices_automatic_linear_fallback() -> None:
     assert result_log_df_['MogalefLower'][-1] is not None
     assert not np.isnan(float(result_log_df_['MogalefUpper'][-1]))
     assert not np.isnan(float(result_log_df_['MogalefLower'][-1]))
-

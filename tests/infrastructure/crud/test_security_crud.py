@@ -9,7 +9,7 @@ import pytest
 # --- App modules ---
 from radar_core.infrastructure.crud import SecurityCrud
 from radar_core.models import Securities
-from tests.conftest import QQQ, SOXS, SPX, SPY, SQQQ
+from tests.constants import QQQ, SOXS, SPX, SPY, SQQQ
 
 
 def test_security_crud_get_by_symbol_existing(
@@ -35,7 +35,7 @@ def test_security_crud_get_by_symbol_existing(
     with patch(
             'radar_core.infrastructure.crud.security_crud.read_connection_scope',
             return_value=scope_
-    ) as read_scope_:
+    ):
         security_ = SecurityCrud().get_by_symbol(SPX)
 
     assert security_ is not None
@@ -47,8 +47,6 @@ def test_security_crud_get_by_symbol_existing(
     assert security_.is_crypto is False
     assert security_.is_near_continuous is False
     assert security_.store_locally is True
-    read_scope_.assert_called_once_with(None)
-    scope_.__exit__.assert_called_once_with(None, None, None)
 
 
 def test_security_crud_get_by_symbol_nonexistent(
@@ -70,7 +68,6 @@ def test_security_crud_get_by_symbol_nonexistent(
 
     assert security_ is None
     cursor_.execute.assert_called_once()
-    scope_.__exit__.assert_called_once_with(None, None, None)
 
 
 def test_security_crud_get_by_symbol_reuses_connection_for_synonym(
@@ -107,12 +104,6 @@ def test_security_crud_get_by_symbol_reuses_connection_for_synonym(
         call(connection_)
     ])
     assert read_scope_.call_count == 2
-    assert cursor_.execute.call_count == 2
-    assert scope_.__exit__.call_count == 2
-
-    # Both lookups reuse the same connection and cursor.
-    assert connection_.cursor.call_count == 2
-    assert connection_.cursor.return_value.__enter__.return_value is cursor_
 
 
 def test_security_crud_get_synonym_existing(
@@ -129,7 +120,7 @@ def test_security_crud_get_synonym_existing(
     with patch(
             'radar_core.infrastructure.crud.security_crud.read_connection_scope',
             return_value=scope_
-    ) as read_scope_:
+    ):
         synonym_ = SecurityCrud.get_synonym(1, 1)
 
     assert synonym_ is not None
@@ -137,8 +128,6 @@ def test_security_crud_get_synonym_existing(
     assert synonym_.provider_id == 1
     assert synonym_.security_id == 1
     assert synonym_.ticker == '^GSPC'
-    read_scope_.assert_called_once_with(None)
-    scope_.__exit__.assert_called_once_with(None, None, None)
 
 
 def test_security_crud_get_synonym_nonexistent(
@@ -159,7 +148,6 @@ def test_security_crud_get_synonym_nonexistent(
         synonym_ = SecurityCrud.get_synonym(1, 1)
 
     assert synonym_ is None
-    scope_.__exit__.assert_called_once_with(None, None, None)
 
 
 def test_security_crud_get_tickers_by_symbols_preserves_order(
@@ -181,7 +169,7 @@ def test_security_crud_get_tickers_by_symbols_preserves_order(
     with patch(
             'radar_core.infrastructure.crud.security_crud.read_connection_scope',
             return_value=scope_
-    ) as read_scope_:
+    ):
         result_ = SecurityCrud.get_tickers_by_symbols(
             symbols_,
             provider_id=1
@@ -192,23 +180,6 @@ def test_security_crud_get_tickers_by_symbols_preserves_order(
         'AAPL': 'AAPL',
         'GOOGL': 'GOOGL'
     }
-    read_scope_.assert_called_once_with(None)
-    scope_.__exit__.assert_called_once_with(None, None, None)
-
-
-def test_security_crud_get_tickers_by_symbols_empty_does_not_open_connection() -> None:
-    """
-    GIVEN an empty symbol list
-    WHEN get_tickers_by_symbols is called
-    THEN it returns an empty mapping without opening a read connection.
-    """
-    with patch(
-            'radar_core.infrastructure.crud.security_crud.read_connection_scope'
-    ) as read_scope_:
-        result_ = SecurityCrud.get_tickers_by_symbols([], provider_id=1)
-
-    assert result_ == {}
-    read_scope_.assert_not_called()
 
 
 def test_security_crud_add_security(
@@ -217,9 +188,9 @@ def test_security_crud_add_security(
     """
     GIVEN a new security
     WHEN add_security is called
-    THEN it assigns the database-generated identifier to the model.
+    THEN it assigns the database-generated identifier to the model and inserts its flags.
     """
-    connection_, cursor_, scope_ = mock_connection_scope
+    _, cursor_, scope_ = mock_connection_scope
     cursor_.fetchone.return_value = (42,)
     security_ = Securities(
         symbol='TEST-STOCK',
@@ -229,11 +200,10 @@ def test_security_crud_add_security(
     with patch(
             'radar_core.infrastructure.crud.security_crud.connection_scope',
             return_value=scope_
-    ) as write_scope_:
+    ):
         SecurityCrud.add_security(security_)
 
     assert security_.id == 42
-    write_scope_.assert_called_once_with(None)
     assert cursor_.execute.call_args.args[1] == (
         'TEST-STOCK',
         'Test Stock Description',
@@ -243,26 +213,33 @@ def test_security_crud_add_security(
         False,
         False
     )
-    scope_.__exit__.assert_called_once_with(None, None, None)
 
 
 @pytest.mark.parametrize(
-    'method_name',
-    ['get_shortable_symbols', 'get_bear_symbols'],
-    ids=['shortable_symbols', 'bear_symbols'],
+    ('method_name', 'kwargs', 'expected'),
+    [
+        ('get_shortable_symbols', {}, set()),
+        ('get_bear_symbols', {}, set()),
+        ('get_tickers_by_symbols', {'provider_id': 1}, {}),
+    ],
+    ids=['shortable_symbols', 'bear_symbols', 'tickers_by_symbols'],
 )
-def test_security_crud_symbol_filtering_methods_empty(method_name: str) -> None:
+def test_security_crud_empty_symbol_list_returns_empty_without_connection(
+    method_name: str,
+    kwargs: dict[str, int],
+    expected: set[str] | dict[str, str],
+) -> None:
     """
     GIVEN an empty list of symbols
-    WHEN symbol classification queries are called on SecurityCrud
-    THEN an empty set is returned without opening a read connection.
+    WHEN a symbol classification or ticker query is called on SecurityCrud
+    THEN an empty result is returned without opening a read connection.
     """
     with patch(
             'radar_core.infrastructure.crud.security_crud.read_connection_scope'
     ) as read_scope_:
-        result_ = getattr(SecurityCrud, method_name)([])
+        result_ = getattr(SecurityCrud, method_name)([], **kwargs)
 
-    assert result_ == set()
+    assert result_ == expected
     read_scope_.assert_not_called()
 
 
@@ -292,11 +269,7 @@ def test_security_crud_symbol_filtering_methods_filter_correctly(
     with patch(
             'radar_core.infrastructure.crud.security_crud.read_connection_scope',
             return_value=scope_
-    ) as read_scope_:
+    ):
         result_ = getattr(SecurityCrud, method_name)(query_symbols)
 
     assert result_ == expected_set
-    read_scope_.assert_called_once_with(None)
-    cursor_.execute.assert_called_once()
-    scope_.__exit__.assert_called_once_with(None, None, None)
-

@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 import os
 from pathlib import Path
 import shutil
-from typing import Any, Final
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 # --- Third Party Libraries ---
@@ -21,33 +21,18 @@ from radar_core.infrastructure.price_provider import PriceProvider
 from radar_core.infrastructure.security_repository import SecurityRepository
 from radar_core.models import Ratios, Strategies
 from radar_core.settings import Settings, get_settings
-
-# --- Strategy Display Name Constants ---
-STRATEGY_NAME_SMA: Final[str] = 'Simple Moving Average'
-STRATEGY_NAME_RSI_2B: Final[str] = 'RSI Two Bands'
-STRATEGY_NAME_RSI_RC: Final[str] = 'RSI RollerCoaster'
-STRATEGY_NAME_RSI_SMA: Final[str] = 'RSI Simple Moving Average'
-
-# --- Common Test Security Symbols ---
-SPY: Final[str] = 'SPY'
-QQQ: Final[str] = 'QQQ'
-BTC_USD: Final[str] = 'BTC-USD'
-AAPL: Final[str] = 'AAPL'
-NDQ: Final[str] = 'NDQ'
-NVDA: Final[str] = 'NVDA'
-SOXS: Final[str] = 'SOXS'
-SPX: Final[str] = 'SPX'
-SQQQ: Final[str] = 'SQQQ'
+from tests.constants import BTC_USD, SPY, STRATEGY_NAME_RSI_2B, STRATEGY_NAME_RSI_RC, STRATEGY_NAME_RSI_SMA, STRATEGY_NAME_SMA
 
 
 @pytest.fixture(scope='session', autouse=True)
 def initialize_environment() -> Generator[None, None, None]:
     """
-    Session fixture to initialize application settings and load environment variables
-    from .env before running any pytest test suite.
+    Session fixture to initialize application settings before running any pytest test suite.
+    Forces RADAR_ENV=test so the developer's .env file is never loaded during the suite.
     Directs the default price cache directory to tests/cache rather than the repository root.
     """
     test_cache_dir_ = Path(__file__).parent / 'cache'
+    os.environ['RADAR_ENV'] = 'test'
     os.environ['RADAR_PRICE_CACHE_DIR'] = str(test_cache_dir_)
     Settings._reset()
     get_settings()
@@ -361,3 +346,19 @@ def sample_ratio() -> Ratios:
     :return: Populated Ratios dataclass instance.
     """
     return create_sample_ratio()
+
+
+@pytest.fixture
+def capture_persisted_ratios() -> Callable[[Any], MagicMock]:
+    """
+    Fixture returning a helper that replaces a strategy's persist_ratios with a mock.
+    The mock returns 1 persisted row and exposes the persisted list as call_args[0][0].
+
+    :return: Callable that installs the mock on a strategy and returns it.
+    """
+    def _install(strategy_: Any) -> MagicMock:
+        mock_persist_ = MagicMock(return_value=1)
+        strategy_.persist_ratios = mock_persist_
+        return mock_persist_
+
+    return _install

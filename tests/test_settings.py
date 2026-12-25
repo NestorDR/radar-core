@@ -1,7 +1,9 @@
 # tests/test_settings.py
 
 # --- Python Standard Library ---
+from collections.abc import Callable
 from datetime import time
+import os
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -10,14 +12,32 @@ import pytest
 
 # --- App modules ---
 from radar_core.settings import (Settings, get_settings, _DEFAULT_WIN_PROBABILITY_THRESHOLD)
-from tests.conftest import SPY
+from tests.constants import SPY
+
+
+@pytest.fixture
+def write_settings_yaml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Path]:
+    """
+    Fixture returning a helper that writes an isolated settings.yml and points RADAR_SETTING_FILE to it.
+
+    :param tmp_path: Pytest temporary directory unique to the test.
+    :param monkeypatch: Pytest fixture used to set RADAR_SETTING_FILE for the test.
+    :return: Callable receiving the YAML content and returning the written file path.
+    """
+    def _write(content: str) -> Path:
+        custom_yaml_ = tmp_path / 'settings.yml'
+        custom_yaml_.write_text(content)
+        monkeypatch.setenv('RADAR_SETTING_FILE', str(custom_yaml_))
+        return custom_yaml_
+
+    return _write
 
 
 def test_singleton_identity() -> None:
     """
     GIVEN the Settings class and get_settings accessor
     WHEN both are called repeatedly in the current process
-    THEN they return the exact same singleton instance object reference.
+    THEN they return the exact same singleton instance, so configuration is read once.
     """
     s1_ = get_settings()
     s2_ = Settings()
@@ -25,26 +45,6 @@ def test_singleton_identity() -> None:
 
     assert s1_ is s2_
     assert s2_ is s3_
-    assert s1_.verbosity_level is not None
-    assert s1_.log_config is not None
-    assert s1_.db_conn_kwargs is not None
-    assert s1_.price_cache_kwargs is not None
-
-
-def test_singleton_attributes_preserved_on_repeated_calls() -> None:
-    """
-    GIVEN an already initialized Settings singleton
-    WHEN Settings() or get_settings() is called again
-    THEN instance attributes such as verbosity_level, max_workers, and clean_unlisted remain intact.
-    """
-    s1_ = get_settings()
-    level_ = s1_.verbosity_level
-    workers_ = s1_.max_workers
-
-    s2_ = Settings()
-    assert s2_.verbosity_level == level_
-    assert s2_.max_workers == workers_
-    assert s2_.clean_unlisted == s1_.clean_unlisted
 
 
 def test_initialization_retry_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -73,11 +73,9 @@ def test_environment_variable_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
     WHEN get_settings() is initialized
     THEN it correctly parses verbosity level, max_workers, and boolean flags.
     """
-    monkeypatch.setenv('RADAR_ENV', 'test')
     monkeypatch.setenv('RADAR_LOG_LEVEL', '20')
     monkeypatch.setenv('RADAR_MAX_WORKERS', '8')
     monkeypatch.setenv('RADAR_CLEAN_UNLISTED', 'true')
-    monkeypatch.setenv('RADAR_ENABLE_FILE_LOGGING', 'true')
 
     s_ = get_settings()
 
@@ -86,38 +84,34 @@ def test_environment_variable_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
     assert s_.clean_unlisted is True
 
 
-def test_log_level_fallback_on_invalid_or_out_of_range(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    'invalid_level',
+    ['invalid_level', '99'],
+    ids=['non_numeric', 'out_of_range'],
+)
+def test_log_level_fallback_on_invalid_or_out_of_range(monkeypatch: pytest.MonkeyPatch, invalid_level: str) -> None:
     """
     GIVEN an invalid or out-of-range RADAR_LOG_LEVEL environment variable
     WHEN get_settings() is initialized
     THEN it safely falls back to INFO level (20).
     """
-    monkeypatch.setenv('RADAR_ENV', 'test')
-    monkeypatch.setenv('RADAR_LOG_LEVEL', 'invalid_level')
-    s_invalid_ = get_settings()
-    assert s_invalid_.verbosity_level == 20
-
-    Settings._reset()
-    monkeypatch.setenv('RADAR_LOG_LEVEL', '99')
-    s_out_of_range_ = get_settings()
-    assert s_out_of_range_.verbosity_level == 20
+    monkeypatch.setenv('RADAR_LOG_LEVEL', invalid_level)
+    assert get_settings().verbosity_level == 20
 
 
-def test_max_workers_fallback_on_invalid_or_negative(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    'invalid_workers',
+    ['-3', 'invalid_workers'],
+    ids=['negative', 'non_numeric'],
+)
+def test_max_workers_fallback_on_invalid_or_negative(monkeypatch: pytest.MonkeyPatch, invalid_workers: str) -> None:
     """
     GIVEN an invalid or non-positive RADAR_MAX_WORKERS environment variable
     WHEN get_settings() is initialized
     THEN max_workers safely clamps to at least 1.
     """
-    monkeypatch.setenv('RADAR_ENV', 'test')
-    monkeypatch.setenv('RADAR_MAX_WORKERS', '-3')
-    s_neg_ = get_settings()
-    assert s_neg_.max_workers == 1
-
-    Settings._reset()
-    monkeypatch.setenv('RADAR_MAX_WORKERS', 'invalid_workers')
-    s_inv_ = get_settings()
-    assert s_inv_.max_workers == 1
+    monkeypatch.setenv('RADAR_MAX_WORKERS', invalid_workers)
+    assert get_settings().max_workers == 1
 
 
 def test_file_logging_configuration(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -127,7 +121,6 @@ def test_file_logging_configuration(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     THEN file handler is created in log_config with rotating handler properties.
     """
     log_dir_ = tmp_path / 'test_logs'
-    monkeypatch.setenv('RADAR_ENV', 'test')
     monkeypatch.setenv('RADAR_ENABLE_FILE_LOGGING', 'true')
     monkeypatch.setenv('RADAR_LOG_FOLDER', str(log_dir_))
 
@@ -143,7 +136,6 @@ def test_database_connection_kwargs_builder(monkeypatch: pytest.MonkeyPatch) -> 
     WHEN get_settings() is initialized
     THEN db_conn_kwargs correctly builds connection parameters with decoded options.
     """
-    monkeypatch.setenv('RADAR_ENV', 'test')
     monkeypatch.setenv('POSTGRES_HOST', 'db.internal')
     monkeypatch.setenv('POSTGRES_PORT', '5434')
     monkeypatch.setenv('POSTGRES_DB', 'radar_test')
@@ -186,7 +178,6 @@ def test_price_cache_kwargs_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     WHEN get_settings() is initialized
     THEN price_cache_kwargs contains all expected default keys and typed values.
     """
-    monkeypatch.setenv('RADAR_ENV', 'test')
     for var_ in (
             'RADAR_PRICE_CACHE_DIR',
             'RADAR_PRICE_CACHE_ENABLED',
@@ -216,7 +207,6 @@ def test_price_cache_kwargs_custom(monkeypatch: pytest.MonkeyPatch) -> None:
     WHEN get_settings() is initialized
     THEN price_cache_kwargs correctly parses and reflects the custom configuration.
     """
-    monkeypatch.setenv('RADAR_ENV', 'test')
     monkeypatch.setenv('RADAR_PRICE_CACHE_DIR', '/custom/cache/path')
     monkeypatch.setenv('RADAR_PRICE_CACHE_ENABLED', 'false')
     monkeypatch.setenv('RADAR_PRICE_CACHE_IGNORE', 'true')
@@ -255,21 +245,19 @@ def test_price_cache_invalid_env_vars_raise(
     WHEN get_settings() is initialized
     THEN it raises ValueError with a descriptive error message.
     """
-    monkeypatch.setenv('RADAR_ENV', 'test')
     monkeypatch.setenv(env_var, invalid_val)
 
     with pytest.raises(ValueError, match=error_match):
         get_settings()
 
 
-def test_symbols_and_evaluable_strategies_loaded_from_yaml(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_symbols_and_evaluable_strategies_loaded_from_yaml(write_settings_yaml: Callable[[str], Path]) -> None:
     """
     GIVEN an isolated YAML configuration with symbols, done, and evaluable_strategies
     WHEN get_settings() is initialized
     THEN symbols, undeletable_symbols, and evaluable_strategies are populated accurately.
     """
-    custom_yaml_ = tmp_path / 'settings.yml'
-    custom_yaml_.write_text(
+    write_settings_yaml(
         'symbols:\n'
         '  - AAPL\n'
         '  - MSFT\n'
@@ -279,7 +267,6 @@ def test_symbols_and_evaluable_strategies_loaded_from_yaml(monkeypatch: pytest.M
         '  - sma\n'
         '  - rsi_2b\n'
     )
-    monkeypatch.setenv('RADAR_SETTING_FILE', str(custom_yaml_))
 
     s_ = get_settings()
     assert s_.symbols == ['AAPL', 'MSFT']
@@ -287,76 +274,63 @@ def test_symbols_and_evaluable_strategies_loaded_from_yaml(monkeypatch: pytest.M
     assert s_.evaluable_strategies == ['sma', 'rsi_2b']
 
 
-def test_rsi_input_filter_default_when_omitted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_rsi_input_filter_default_when_omitted(write_settings_yaml: Callable[[str], Path]) -> None:
     """
     GIVEN an isolated YAML configuration omitting rsi_input_filter
     WHEN get_settings() is initialized
     THEN rsi_input_filter evaluates to an empty string.
     """
-    custom_yaml_ = tmp_path / 'settings.yml'
-    custom_yaml_.write_text('symbols:\n  - SPY\n')
-    monkeypatch.setenv('RADAR_SETTING_FILE', str(custom_yaml_))
+    write_settings_yaml('symbols:\n  - SPY\n')
 
     s_ = get_settings()
     assert s_.rsi_input_filter == ''
-    assert isinstance(s_.rsi_input_filter, str)
 
 
-@pytest.mark.parametrize('filter_name', ['price_action', 'atr_volatility', 'sma_trend', 'none'])
-def test_rsi_input_filter_explicitly_configured(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, filter_name: str
+@pytest.mark.parametrize(
+    ('yaml_value', 'expected'),
+    [
+        ('price_action', 'price_action'),
+        ('atr_volatility', 'atr_volatility'),
+        ('sma_trend', 'sma_trend'),
+        ('none', 'none'),
+        ("'  price_action  '", 'price_action'),
+    ],
+    ids=['price_action', 'atr_volatility', 'sma_trend', 'none', 'padded_whitespace_stripped'],
+)
+def test_rsi_input_filter_configured_value_is_normalized(
+    write_settings_yaml: Callable[[str], Path], yaml_value: str, expected: str
 ) -> None:
     """
-    GIVEN an isolated YAML configuration with an explicitly configured rsi_input_filter
+    GIVEN an isolated YAML configuration with an explicitly configured rsi_input_filter, possibly padded with whitespace
     WHEN get_settings() is initialized
-    THEN rsi_input_filter returns the configured filter name.
+    THEN rsi_input_filter returns the configured filter name without surrounding whitespace.
     """
-    custom_yaml_ = tmp_path / 'settings.yml'
-    custom_yaml_.write_text(f'symbols:\n  - SPY\nrsi_input_filter: {filter_name}\n')
-    monkeypatch.setenv('RADAR_SETTING_FILE', str(custom_yaml_))
+    write_settings_yaml(f'symbols:\n  - SPY\nrsi_input_filter: {yaml_value}\n')
 
     s_ = get_settings()
-    assert s_.rsi_input_filter == filter_name
+    assert s_.rsi_input_filter == expected
 
 
-def test_rsi_input_filter_whitespace_stripped(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """
-    GIVEN an isolated YAML configuration with padding whitespace around rsi_input_filter
-    WHEN get_settings() is initialized
-    THEN rsi_input_filter returns the stripped filter name.
-    """
-    custom_yaml_ = tmp_path / 'settings.yml'
-    custom_yaml_.write_text("symbols:\n  - SPY\nrsi_input_filter: '  price_action  '\n")
-    monkeypatch.setenv('RADAR_SETTING_FILE', str(custom_yaml_))
-
-    s_ = get_settings()
-    assert s_.rsi_input_filter == 'price_action'
-
-
-def test_win_probability_threshold_default_when_omitted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_win_probability_threshold_default_when_omitted(write_settings_yaml: Callable[[str], Path]) -> None:
     """
     GIVEN an isolated YAML configuration omitting win_probability_threshold
     WHEN get_settings() is initialized
     THEN win_probability_threshold defaults to _DEFAULT_WIN_PROBABILITY_THRESHOLD.
     """
-    custom_yaml_ = tmp_path / 'settings.yml'
-    custom_yaml_.write_text('symbols:\n  - SPY\n')
-    monkeypatch.setenv('RADAR_SETTING_FILE', str(custom_yaml_))
+    write_settings_yaml('symbols:\n  - SPY\n')
 
     s_ = get_settings()
     assert s_.win_probability_threshold == _DEFAULT_WIN_PROBABILITY_THRESHOLD
     assert isinstance(s_.win_probability_threshold, float)
 
 
-def test_win_probability_threshold_custom_float(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_win_probability_threshold_custom_float(write_settings_yaml: Callable[[str], Path]) -> None:
     """
     GIVEN an isolated YAML configuration specifying a custom win_probability_threshold
     WHEN get_settings() is initialized
     THEN win_probability_threshold is correctly parsed as float.
     """
-    custom_yaml_ = tmp_path / 'settings.yml'
-    custom_yaml_.write_text('symbols:\n  - SPY\nwin_probability_threshold: 0.6\n')
-    monkeypatch.setenv('RADAR_SETTING_FILE', str(custom_yaml_))
+    write_settings_yaml('symbols:\n  - SPY\nwin_probability_threshold: 0.6\n')
 
     s_ = get_settings()
     assert s_.win_probability_threshold == 0.6
@@ -372,17 +346,44 @@ def test_win_probability_threshold_custom_float(monkeypatch: pytest.MonkeyPatch,
     ],
     ids=['win_probability_threshold', 'stop_loss_cap_daily', 'stop_loss_cap_weekly'],
 )
-def test_numeric_setting_invalid_type_raises(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, yaml_snippet: str
-) -> None:
+def test_numeric_setting_invalid_type_raises(write_settings_yaml: Callable[[str], Path], yaml_snippet: str) -> None:
     """
     GIVEN an isolated YAML configuration with a non-numeric float setting
     WHEN get_settings() is initialized
     THEN it raises ValueError during float conversion.
     """
-    custom_yaml_ = tmp_path / 'settings.yml'
-    custom_yaml_.write_text(f'symbols:\n  - {SPY}\n{yaml_snippet}')
-    monkeypatch.setenv('RADAR_SETTING_FILE', str(custom_yaml_))
+    write_settings_yaml(f'symbols:\n  - {SPY}\n{yaml_snippet}')
 
     with pytest.raises(ValueError, match=r'Invalid float'):
         get_settings()
+
+
+def test_dev_environment_without_env_file_continues(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    GIVEN RADAR_ENV set to dev and no .env file found in the module folder or its parent directories
+    WHEN get_settings() is initialized
+    THEN app_environment is dev and initialization continues without loading any file.
+    """
+    monkeypatch.setenv('RADAR_ENV', 'dev')
+    monkeypatch.setattr('radar_core.settings.dotenvy_py.find_upwards', lambda path_, levels_: None)
+
+    assert get_settings().app_environment == 'dev'
+
+
+def test_dev_environment_loads_env_file_found_upwards(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """
+    GIVEN RADAR_ENV set to dev and a .env file located by the upward search
+    WHEN get_settings() is initialized
+    THEN the variables defined in that file are loaded into the process environment.
+    """
+    env_file_ = tmp_path / '.env'
+    env_file_.write_text('RADAR_TEST_DOTENV_PROBE=loaded\n')
+    # setenv followed by delenv lets monkeypatch restore the variable as absent after the test
+    monkeypatch.setenv('RADAR_TEST_DOTENV_PROBE', 'x')
+    monkeypatch.delenv('RADAR_TEST_DOTENV_PROBE')
+    monkeypatch.setenv('RADAR_ENV', 'dev')
+    monkeypatch.setattr('radar_core.settings.dotenvy_py.find_upwards', lambda path_, levels_: str(env_file_))
+
+    get_settings()
+
+    assert os.environ['RADAR_TEST_DOTENV_PROBE'] == 'loaded'

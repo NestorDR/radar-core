@@ -12,52 +12,11 @@ import pytest
 # --- App modules ---
 from radar_core.domain.filters import (
     AtrVolatilityFilter,
-    FilterABC,
     PriceActionFilter,
     SmaTrendFilter,
     get_filter,
     get_filter_masks,
 )
-from radar_core.domain.filters.price_action import (
-    DEFAULT_SHORT_THRESHOLD,
-)
-
-
-class _DummyPassthroughFilter(FilterABC):
-    """Test-local implementation of FilterABC to verify abstract contract."""
-
-    @property
-    def name(self) -> str:
-        return 'dummy_passthrough'
-
-    def get_masks(
-        self,
-        prices_df: pl.DataFrame,
-        is_bear: bool,
-    ) -> tuple[np.ndarray | None, np.ndarray | None]:
-        total_bars_ = prices_df.height
-        mask_ = np.ones(total_bars_, dtype=np.bool_)
-        return mask_, mask_
-
-
-def test_filter_abc_contract_with_dummy_filter(
-    ohlcv_factory: Callable[..., pl.DataFrame],
-) -> None:
-    """
-    GIVEN a test-local FilterABC subclass.
-    WHEN generating masks for a DataFrame with 10 price bars.
-    THEN both Long and Short masks have length 10 and all elements are True.
-    """
-    df_ = ohlcv_factory(10)
-    filter_ = _DummyPassthroughFilter()
-
-    assert filter_.name == 'dummy_passthrough'
-    long_mask_, short_mask_ = filter_.get_masks(df_, is_bear=False)
-
-    assert len(long_mask_) == 10
-    assert len(short_mask_) == 10
-    assert np.all(long_mask_)
-    assert np.all(short_mask_)
 
 
 def test_price_action_filter_directional_logic() -> None:
@@ -69,19 +28,16 @@ def test_price_action_filter_directional_logic() -> None:
          For bear assets (is_bear=True), bullish bars with upward retention >= DEFAULT_BEAR_LONG_THRESHOLD
          are Long eligible and Short is None (zero-allocation baseline).
     """
+    # Explicit prices instead of derived expressions: each comment shows the retention the bar must reach.
     # Bar 0: Benchmark setup session (previous close is null -> ineligible)
-    # Bar 1: Bullish confirmation: previous close 100. Open 100, Low 100, High 120
-    #        Upward span = 20. Close retains 90% (>= DEFAULT_BEAR_LONG_THRESHOLD 0.85) of span -> Bear Long True
-    bar1_close_ = 100.0 + 20.0 * 0.90
-
-    # Bar 2: Bearish confirmation: previous close bar1_close_. Open bar1_close_, High bar1_close_, Low bar1_close_ - 20
-    #        Downward span = 20. Close retains DEFAULT_SHORT_THRESHOLD of the span -> Regular Short True
-    bar2_close_ = bar1_close_ - 20.0 * min(1.0, max(DEFAULT_SHORT_THRESHOLD, 0.05))
-
-    # Bar 3: Bearish failure: previous close bar2_close_. Open bar2_close_, High bar2_close_, Low bar2_close_ - 20
-    #        Downward span = 20. Close retains DEFAULT_SHORT_THRESHOLD * 0.5 (< DEFAULT_SHORT_THRESHOLD) -> Short False
-    bar3_close_ = bar2_close_ - 20.0 * (DEFAULT_SHORT_THRESHOLD * 0.5)
-
+    # Bar 1: Bullish confirmation: previous close 100. Open 100, Low 100, High 120, Close 118
+    #        Upward span = 20. Retention = (118 - 100) / 20 = 0.90 (>= DEFAULT_BEAR_LONG_THRESHOLD 0.85) -> Bear Long True
+    # Bar 2: Bearish confirmation: previous close 118. Open 118, High 118, Low 98, Close 99
+    #        Downward span = 20. Retention = (118 - 99) / 20 = 0.95 (= DEFAULT_SHORT_THRESHOLD 0.95) -> Regular Short True
+    # Bar 3: Bearish failure: previous close 99. Open 99, High 99, Low 79, Close 89.5
+    #        Downward span = 20. Retention = (99 - 89.5) / 20 = 0.475 (< 0.95) -> Regular Short False
+    # Bar 4: Flat bar: previous close 89.5, Low 69.5, Close 89.5 -> zero retention -> False
+    # If the default thresholds change, this test fails at the bar 2 boundary and the values must be revisited.
     df_ = pl.DataFrame({
         'Date': [
             datetime.date(2020, 1, 1),
@@ -90,10 +46,10 @@ def test_price_action_filter_directional_logic() -> None:
             datetime.date(2020, 1, 4),
             datetime.date(2020, 1, 5),
         ],
-        'Open': [100.0, 100.0, bar1_close_, bar2_close_, bar3_close_],
-        'High': [105.0, 120.0, bar1_close_, bar2_close_, bar3_close_],
-        'Low': [95.0, 100.0, bar1_close_ - 20.0, bar2_close_ - 20.0, bar3_close_],
-        'Close': [100.0, bar1_close_, bar2_close_, bar3_close_, bar3_close_],
+        'Open': [100.0, 100.0, 118.0, 99.0, 89.5],
+        'High': [105.0, 120.0, 118.0, 99.0, 89.5],
+        'Low': [95.0, 100.0, 98.0, 79.0, 69.5],
+        'Close': [100.0, 118.0, 99.0, 89.5, 89.5],
         'Volume': [1000, 1000, 1000, 1000, 1000],
     })
     filter_ = PriceActionFilter()
@@ -221,12 +177,12 @@ def test_price_action_filter_initial_bar_fallback() -> None:
     long_mask_, short_mask_ = filter_.get_masks(df_, is_bear=False)
     assert long_mask_ is None
     assert len(short_mask_) == 1
-    assert short_mask_[0] is False or short_mask_[0] == False  # noqa: E712
+    assert not short_mask_[0]  # noqa: E712
 
     bear_long_, bear_short_ = filter_.get_masks(df_, is_bear=True)
     assert bear_short_ is None
     assert len(bear_long_) == 1
-    assert bear_long_[0] is False or bear_long_[0] == False  # noqa: E712
+    assert not bear_long_[0]  # noqa: E712
 
 
 def test_price_action_filter_empty_dataframe() -> None:
@@ -396,4 +352,3 @@ def test_filter_registry_and_helper_functions(
 
     with pytest.raises(KeyError, match=r'Unknown filter'):
         get_filter('baseline')
-

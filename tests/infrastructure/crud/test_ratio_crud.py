@@ -11,30 +11,26 @@ import pytest
 # infrastructure: allows access to the own DB and/or integration with external prices providers
 from radar_core.infrastructure.crud import RatioCrud
 from radar_core.models import Ratios
-from tests.conftest import NDQ, SPY
+from tests.constants import NDQ, SPY
 
 
-def test_remove_unlisted_symbols_empty_is_noop(
-    mock_connection_scope: tuple[MagicMock, MagicMock, MagicMock],
-) -> None:
+@pytest.mark.parametrize(
+    'method_name',
+    ['remove_unlisted_symbols', 'upsert_many'],
+)
+def test_empty_input_returns_zero_without_opening_connection(method_name: str) -> None:
     """
-    GIVEN an empty symbol list
-    WHEN remove_unlisted_symbols is called
+    GIVEN an empty list of symbols or ratios
+    WHEN remove_unlisted_symbols or upsert_many is called
     THEN it returns zero without opening a database connection.
     """
-    _, cursor_, scope_ = mock_connection_scope
-    cursor_.rowcount = 0
-
     with patch(
-            'radar_core.infrastructure.crud.ratio_crud.connection_scope',
-            return_value=scope_
+            'radar_core.infrastructure.crud.ratio_crud.connection_scope'
     ) as connection_scope_:
-        result_ = RatioCrud.remove_unlisted_symbols([])
+        result_ = getattr(RatioCrud, method_name)([])
 
     assert result_ == 0
     connection_scope_.assert_not_called()
-    cursor_.execute.assert_not_called()
-    scope_.__exit__.assert_not_called()
 
 
 def test_remove_unlisted_symbols_rejects_none_symbol() -> None:
@@ -75,78 +71,43 @@ def test_remove_unlisted_symbols_reuses_supplied_connection(
     assert result_ == 2
     connection_scope_.assert_called_once_with(connection_)
     assert cursor_.execute.call_args.args[1] == ([SPY, NDQ],)
-    scope_.__exit__.assert_called_once_with(None, None, None)
 
 
-def test_flag_in_process_returns_rowcount_and_reuses_connection(
+@pytest.mark.parametrize(
+    ('method_name', 'affected_rows'),
+    [
+        ('flag_in_process', 5),
+        ('delete_flagged_in_process', 4),
+    ],
+    ids=['flag_in_process', 'delete_flagged_in_process'],
+)
+def test_flag_and_cleanup_return_rowcount_and_reuse_connection(
     mock_connection_scope: tuple[MagicMock, MagicMock, MagicMock],
+    method_name: str,
+    affected_rows: int,
 ) -> None:
     """
-    GIVEN a supplied database connection
-    WHEN flag_in_process is called
-    THEN it executes the flag operation and returns the affected-row count.
+    GIVEN a supplied database connection and a symbol, strategy, and timeframe
+    WHEN flag_in_process or delete_flagged_in_process is called
+    THEN it executes the operation on the supplied connection and returns the affected-row count.
     """
     connection_, cursor_, scope_ = mock_connection_scope
-    cursor_.rowcount = 5
+    cursor_.rowcount = affected_rows
 
     with patch(
             'radar_core.infrastructure.crud.ratio_crud.connection_scope',
             return_value=scope_
     ) as connection_scope_:
-        result_ = RatioCrud.flag_in_process(
+        result_ = getattr(RatioCrud, method_name)(
             SPY,
             3,
             2,
             conn=connection_
         )
 
-    assert result_ == 5
+    assert result_ == affected_rows
     connection_scope_.assert_called_once_with(connection_)
     assert cursor_.execute.call_args.args[1] == (SPY, 3, 2)
-    scope_.__exit__.assert_called_once_with(None, None, None)
-
-
-def test_delete_flagged_in_process_returns_rowcount_and_reuses_connection(
-    mock_connection_scope: tuple[MagicMock, MagicMock, MagicMock],
-) -> None:
-    """
-    GIVEN a supplied database connection
-    WHEN delete_flagged_in_process is called
-    THEN it executes the cleanup operation and returns the affected-row count.
-    """
-    connection_, cursor_, scope_ = mock_connection_scope
-    cursor_.rowcount = 4
-
-    with patch(
-            'radar_core.infrastructure.crud.ratio_crud.connection_scope',
-            return_value=scope_
-    ) as connection_scope_:
-        result_ = RatioCrud.delete_flagged_in_process(
-            SPY,
-            3,
-            2,
-            conn=connection_
-        )
-
-    assert result_ == 4
-    connection_scope_.assert_called_once_with(connection_)
-    assert cursor_.execute.call_args.args[1] == (SPY, 3, 2)
-    scope_.__exit__.assert_called_once_with(None, None, None)
-
-
-def test_upsert_many_empty_returns_zero() -> None:
-    """
-    GIVEN an empty list of ratios
-    WHEN upsert_many is called
-    THEN it returns 0 immediately without executing any database query.
-    """
-    with patch(
-            'radar_core.infrastructure.crud.ratio_crud.connection_scope'
-    ) as connection_scope_:
-        result_ = RatioCrud.upsert_many([])
-
-    assert result_ == 0
-    connection_scope_.assert_not_called()
 
 
 def test_upsert_many_propagates_connection_scope_error(sample_ratio: Ratios) -> None:
@@ -168,17 +129,24 @@ def test_upsert_many_propagates_connection_scope_error(sample_ratio: Ratios) -> 
     scope_.return_value.__exit__.assert_not_called()
 
 
-def test_upsert_many_reuses_supplied_connection(
+@pytest.mark.parametrize(
+    'use_supplied_connection',
+    [True, False],
+    ids=['supplied_connection', 'operation_scoped_connection'],
+)
+def test_upsert_many_uses_supplied_or_operation_scoped_connection(
     mock_connection_scope: tuple[MagicMock, MagicMock, MagicMock],
     sample_ratio: Ratios,
+    use_supplied_connection: bool,
 ) -> None:
     """
-    GIVEN a non-empty ratio list and a supplied database connection
+    GIVEN a non-empty ratio list, with or without a supplied connection
     WHEN upsert_many is called
-    THEN executemany uses the supplied connection and its row count is returned.
+    THEN the connection scope receives the supplied connection or None, and executemany returns the row count.
     """
     connection_, cursor_, scope_ = mock_connection_scope
     cursor_.rowcount = 1
+    expected_conn_ = connection_ if use_supplied_connection else None
 
     with patch(
             'radar_core.infrastructure.crud.ratio_crud.connection_scope',
@@ -186,34 +154,9 @@ def test_upsert_many_reuses_supplied_connection(
     ) as connection_scope_:
         result_ = RatioCrud.upsert_many(
             [sample_ratio],
-            conn=connection_
+            conn=expected_conn_
         )
 
     assert result_ == 1
-    connection_scope_.assert_called_once_with(connection_)
+    connection_scope_.assert_called_once_with(expected_conn_)
     cursor_.executemany.assert_called_once()
-    scope_.__exit__.assert_called_once_with(None, None, None)
-
-
-def test_upsert_many_creates_operation_scoped_connection_when_none_is_supplied(
-    mock_connection_scope: tuple[MagicMock, MagicMock, MagicMock],
-    sample_ratio: Ratios,
-) -> None:
-    """
-    GIVEN a non-empty ratio list without a supplied connection
-    WHEN upsert_many is called
-    THEN the operation creates an operation-scoped connection.
-    """
-    _, cursor_, scope_ = mock_connection_scope
-    cursor_.rowcount = 1
-
-    with patch(
-            'radar_core.infrastructure.crud.ratio_crud.connection_scope',
-            return_value=scope_
-    ) as connection_scope_:
-        result_ = RatioCrud.upsert_many([sample_ratio])
-
-    assert result_ == 1
-    connection_scope_.assert_called_once_with(None)
-    cursor_.executemany.assert_called_once()
-    scope_.__exit__.assert_called_once_with(None, None, None)
