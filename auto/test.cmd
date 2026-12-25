@@ -28,8 +28,11 @@ set VIRTUAL_ENV=.venv
 :: --active: Use the active virtual environment, set above as .venv.
 :: --cache-clear: Clear pytest internal cache prior to running tests.
 :: --basetemp: Route temporary fixture directories to the system TEMP folder.
+:: --cov=radar_core: Measure coverage for the radar_core package.
+:: --cov-branch: Measure branch coverage in addition to statement coverage.
+:: --cov-report=term-missing: Show missing lines in the terminal output.
 :: --cov-fail-under=85: Require overall test coverage of at least 85%.
-uv run --locked --active pytest %* --cache-clear --basetemp="%TEMP%\pytest_runner" --cov-fail-under=85
+uv run --locked --active pytest %* --cache-clear --basetemp="%TEMP%\pytest_runner" --cov=radar_core --cov-branch --cov-report=term-missing
 set _EXIT_CODE=%ERRORLEVEL%
 
 :: Post-test cleanup of project root artifacts

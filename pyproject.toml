@@ -91,4 +91,11 @@ addopts = "-m 'not integration'"
 # Specify test directory and files
 testpaths = ["tests"]
 python_files = ["test_*.py"]
-markers = ["integration: mark integration tests"]
+markers = [
+    "integration: mark integration tests",
+    "parity: legacy-vs-fused comparison suites that download live Yahoo Finance data",
+]
+# Ignore the unclosed-database ResourceWarning raised by yfinance's timezone cache (peewee/SQLite) when the
+# parity suites download live data: the connections are opened in yfinance download threads and never closed.
+# The project does not use SQLite, so any such warning comes from yfinance. Remove this entry if yfinance fixes it.
+filterwarnings = ["ignore:unclosed database:ResourceWarning"]
