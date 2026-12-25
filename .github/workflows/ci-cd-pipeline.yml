@@ -1,6 +1,6 @@
 # .github/workflows/ci-cd-pipeline.yml
 # PURPOSE: Master CI/CD Pipeline for Radar-Core
-# FLOW: Tests (Placeholder) -> Build & Push Image (x86_64) -> Deploy to a VPS
+# FLOW: Tests -> Build & Push Image (x86_64)
 
 name: Radar Core CI/CD Pipeline
 
@@ -10,8 +10,6 @@ on:
   push:
     branches:
       - main
-      # The '*' character is a wildcard that matches any character covering any branch beginning with 'v0.6.'
-      - v0.6.*
 
 # 2. JOBS: The stages of the pipeline
 jobs:
@@ -82,7 +80,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # Extract metadata to automatically tag the image.
-      # Use the tag 'latest' for the deployment script, and also with the short git SHA for rollback purposes.
+      # Tag the image 'latest' and with the short git SHA so a specific build can be referenced for rollback.
       - name: Extract metadata (tags, labels) for Docker
         id: meta
         uses: docker/metadata-action@v5
@@ -102,42 +100,3 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-
-  # ---------------------------------------------------------
-  # STAGE 3: DEPLOY TO A VPS
-  # ---------------------------------------------------------
-  deploy:
-    name: Deploy to Production VM
-    # Only deploy if the build-and-push stage was successful
-    needs: build-and-push
-    runs-on: ubuntu-latest
-
-    # TODO: Change to 'true' or delete this line when the Cloud VPS is ready.
-    # Deactivate this job temporarily using 'if: false' to prevent it from running.
-    if: false
-
-    steps:
-      # Use an SSH action to connect to the cloud VM securely
-      - name: Execute remote SSH commands to deploy
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          # These secrets must be configured in the GitHub Repository:
-          # Settings -> Secrets and variables -> Actions -> Repository secrets
-          host: ${{ secrets.HETZNER_HOST_IP }}
-          username: radar-admin
-          key: ${{ secrets.HETZNER_SSH_PRIVATE_KEY }}
-          
-          # The script executed INSIDE the cloud VM
-          # 1. Pulls the new image just built.
-          # 2. The next time the Systemd Timer fires (e.g., 10:30), it will automatically use this new 'latest' image.
-          script: |
-            echo "Connected to cloud VM."
-            echo "Pulling the latest radar-core image..."
-            
-            # Use 'sudo' if your user requires it to run docker, or if the user is in the 'docker' group, 'docker pull' is enough.
-            docker pull ghcr.io/${{ github.repository }}:latest
-            
-            # Optional cleanup: remove old unused images to prevent disk space issues on the VM over time.
-            docker image prune -a -f --filter "until=24h"
-            
-            echo "Deployment successful. New image ready for the next scheduled run."
